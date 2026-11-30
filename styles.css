@@ -47,6 +47,28 @@ body {
 .tagline { margin: 0 0 10px; font-style: italic; color: var(--gold); font-size: 1.05rem; }
 .intro { max-width: 640px; margin: 0; color: rgba(255, 255, 255, 0.92); }
 
+/* Compact header inside the app: just the logo and the circle name.
+   The big intro block above stays only on the setup screen. */
+.top-compact { display: none; align-items: center; gap: 10px; }
+.top-logo { width: 36px; height: 36px; border-radius: 10px; flex: 0 0 auto; }
+.top-compact-name { font-size: 1.15rem; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+body.in-app .top { padding: 10px 20px; }
+body.in-app .top h1, body.in-app .tagline, body.in-app .intro { display: none; }
+body.in-app .top-compact { display: flex; }
+
+/* Full logo on the setup screen. */
+.setup-logo {
+  display: block;
+  width: 180px;
+  height: 180px;
+  margin: 0 auto 16px;
+  border-radius: 24px;
+  box-shadow: var(--shadow);
+}
+
+/* Small date/time shown on chat messages, Stories and check-ins. */
+.msg-time, .story-time { font-size: 0.8rem; color: var(--muted); }
+
 /* ---------- First screen: create your circle ---------- */
 .setup {
   max-width: 580px;

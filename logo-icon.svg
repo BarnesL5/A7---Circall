@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 1600" role="img" aria-label="Circall logo">
+  <rect width="1600" height="1600" rx="300" fill="#8f2ec7"/>
+  <circle cx="800" cy="720" r="500" fill="none" stroke="#ffffff" stroke-width="60"/>
+  <circle cx="800" cy="540" r="180" fill="#8f2ec7" stroke="#ffffff" stroke-width="60"/>
+  <path d="M 470 1120 A 330 330 0 0 1 1130 1120" fill="none" stroke="#ffffff" stroke-width="60" stroke-linecap="round"/>
+  <ellipse cx="1180" cy="1150" rx="270" ry="210" fill="#ffffff"/>
+  <polygon points="1120,1320 1060,1480 1240,1340" fill="#ffffff"/>
+</svg>

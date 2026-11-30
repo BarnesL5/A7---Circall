@@ -1,4 +1,4 @@
-// Circall — webapp v2 Phase 3: Money, complete without banks (Phases 1–2 kept)
+// Circall — webapp v2 Phase 4: polish (Phases 1–3 kept)
 // --------------------------------------------------------
 // - There is NO sample family and NO pre-filled data. The app starts
 //   empty. On first load you create your own circle, then add your
@@ -106,8 +106,14 @@ function initAuth() {
       renderMyCircles();
       // If we signed in and this browser already knew shared circles,
       // re-attach to the most recent one so live updates resume.
-      if (currentUser && !sharedMode) tryReattachShared();
-      else if (currentUser && sharedMode) syncMyRole();
+      // If the person tapped Create / Join / Share before signing in,
+      // carry that on now instead of making them tap again.
+      if (currentUser) {
+        if (!resumePendingAction()) {
+          if (!sharedMode) tryReattachShared();
+          else syncMyRole();
+        }
+      }
     });
   } catch (e) { /* stay on local profile if Firebase cannot start */ }
 }
@@ -116,12 +122,83 @@ function initAuth() {
 let noticeTimer = null;
 function showNotice(msg) {
   const el = document.getElementById("notice");
-  if (!el) { if (msg) alert(msg); return; }
-  if (!msg) { el.hidden = true; el.textContent = ""; return; }
-  el.hidden = false;
-  el.textContent = msg;
+  const setupEl = document.getElementById("setupNotice");
+  if (!el && !setupEl) { if (msg) console.warn("Circall notice:", msg); return; }
+  [el, setupEl].forEach(function (n) {
+    if (!n) return;
+    if (!msg) { n.hidden = true; n.textContent = ""; return; }
+    n.hidden = false;
+    n.textContent = msg;
+  });
   if (noticeTimer) clearTimeout(noticeTimer);
-  noticeTimer = setTimeout(function () { el.hidden = true; }, 8000);
+  noticeTimer = setTimeout(function () {
+    if (el) el.hidden = true;
+    if (setupEl) setupEl.hidden = true;
+  }, 8000);
+}
+
+// --- In-app confirm card (replaces the browser's confirm pop-up) ---
+// Shows a card with the question and Yes / Cancel buttons, and runs
+// onYes only when the person taps Yes. Never a browser pop-up.
+let confirmCallback = null;
+function showConfirm(message, onYes, yesLabel) {
+  const ov = document.getElementById("confirmOverlay");
+  const textEl = document.getElementById("confirmText");
+  const yesBtn = document.getElementById("confirmYesBtn");
+  const noBtn = document.getElementById("confirmNoBtn");
+  if (!ov || !textEl || !yesBtn || !noBtn) return; // no card available: do nothing, never act unconfirmed
+  textEl.textContent = message;
+  yesBtn.textContent = yesLabel || "Yes";
+  confirmCallback = onYes || null;
+  ov.hidden = false;
+  yesBtn.onclick = function () {
+    ov.hidden = true;
+    const cb = confirmCallback; confirmCallback = null;
+    if (cb) cb();
+  };
+  noBtn.onclick = function () { ov.hidden = true; confirmCallback = null; };
+  if (yesBtn.focus) yesBtn.focus();
+}
+function closeConfirm() {
+  const ov = document.getElementById("confirmOverlay");
+  if (ov) ov.hidden = true;
+  confirmCallback = null;
+}
+
+// --- Copy text, with a plain-language fallback (no browser pop-up) ---
+// Tries the clipboard, then the older copy way; if neither works it
+// says so and shows the text, so the person can copy it by hand.
+function copyWithExecCommand(text) {
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return !!ok;
+  } catch (e) { return false; }
+}
+function copyText(text, done) {
+  function finish(ok) { if (done) done(!!ok); }
+  if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(function () { finish(true); }, function () {
+      finish(copyWithExecCommand(text));
+    });
+  } else {
+    finish(copyWithExecCommand(text));
+  }
+}
+
+// Short date/time for chat messages, Stories and check-ins,
+// e.g. "Nov 30, 2:15 PM". Empty when there is no time stored.
+function formatWhen(ts) {
+  if (!ts) return "";
+  const d = new Date(ts);
+  return d.toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 }
 
 function updateAuthUI() {
@@ -165,13 +242,13 @@ function updateAuthUI() {
 
 function signInWithGoogle() {
   if (typeof firebase === "undefined" || !firebase.auth) {
-    alert("Google sign-in couldn't load. Check your connection and try again.");
+    showNotice("Google sign-in couldn't load. Check your connection and try again.");
     return;
   }
   const provider = new firebase.auth.GoogleAuthProvider();
   firebase.auth().signInWithPopup(provider).catch(function (err) {
     console.error("Google sign-in failed:", err);
-    alert("Google sign-in didn't work. Please try again.");
+    showNotice("Google sign-in didn't work. Please try again.");
   });
 }
 
@@ -184,6 +261,38 @@ const STORAGE_KEY = "circall-webapp-v1";
 const CIRCLES_KEY = "circall-webapp-circles-v1";
 // Which Firestore circle this browser is attached to, if any.
 const SHARED_KEY = "circall-webapp-shared-v1";
+// What the person tapped before signing in (create / join / share),
+// so it can carry on after Google sign-in instead of asking again.
+const PENDING_KEY = "circall-webapp-pending-v1";
+function savePendingAction(a) {
+  try { localStorage.setItem(PENDING_KEY, JSON.stringify(a)); } catch (e) { /* ignore */ }
+}
+function takePendingAction() {
+  try {
+    const raw = localStorage.getItem(PENDING_KEY);
+    if (!raw) return null;
+    localStorage.removeItem(PENDING_KEY);
+    return JSON.parse(raw);
+  } catch (e) { return null; }
+}
+function resumePendingAction() {
+  const p = takePendingAction();
+  if (!p) return false;
+  if (p.action === "createShared") {
+    const n = document.getElementById("setupCircleName");
+    if (n && p.circleName) n.value = p.circleName;
+    const k = document.getElementById("setupKind");
+    if (k && p.kind) k.value = p.kind;
+    const y = document.getElementById("setupYourName");
+    if (y && p.yourName) y.value = p.yourName;
+    createSharedCircle();
+  } else if (p.action === "join") {
+    joinSharedCircle(p.code, p.name);
+  } else if (p.action === "shareLocal") {
+    shareLocalCircle();
+  } else return false;
+  return true;
+}
 
 // --- Empty first-run state. Nothing is seeded. ---
 // --- Permissions: what each role can do (Host-controlled) ---
@@ -422,6 +531,13 @@ function migrateState(s) {
   });
   (s.stories || []).forEach(function (st) {
     if (!Array.isArray(st.likes)) { st.likes = []; changed = true; }
+  });
+  // Phase 4: check-ins store a real time now. Old check-ins only said
+  // "Just now" — give them the time they were brought up to date, so
+  // they show a real date instead of "Just now" forever. Nothing is
+  // deleted; the place and person stay exactly as they were.
+  (s.checkins || []).forEach(function (c) {
+    if (!c.at) { c.at = Date.now(); changed = true; }
   });
   // Phase 3 money: settlements and repeating expenses are new lists.
   if (!Array.isArray(s.moneySettlements)) { s.moneySettlements = []; changed = true; }
@@ -739,6 +855,51 @@ function myDisplayName() {
   const m = myMember();
   return m ? memberDisplayName(m) : (state.you || "");
 }
+// Find a member by the name shown in the app (display name, then name).
+function memberForName(name) {
+  if (!name) return null;
+  return (state.members || []).find(function (m) {
+    return memberDisplayName(m) === name || m.name === name;
+  }) || null;
+}
+function isSelfMember(m) {
+  const me = myMember();
+  return !!(me && m && me.id === m.id);
+}
+// Does this member share this thing (location / schedule / money) with
+// the circle? A missing toggle counts as sharing, so old data stays
+// visible unless the person turns it off.
+function memberShares(m, key) {
+  if (!m || !m.sharing) return true;
+  return m.sharing[key] !== false;
+}
+// Can the person using the app right now see this member's thing?
+// You always see your own; other members only when they share it.
+// Nothing is deleted — it is just hidden from other members.
+function canSeeMember(m, key) {
+  if (!m) return true;
+  return isSelfMember(m) || memberShares(m, key);
+}
+// Money entries the person using the app can see: their own, plus
+// anyone who is sharing money. Entries from names that are no longer
+// members stay visible, so nothing is lost.
+function visibleMoneyEntries(list) {
+  return (list || state.money || []).filter(function (m) {
+    return canSeeMember(memberForName(m.paidBy), "money");
+  });
+}
+// One line in the activity feed: hide it when it is about something
+// a member stopped sharing (their check-in or their money).
+function activityVisible(a) {
+  if (!a) return true;
+  const byMember = a.byUid
+    ? (state.members || []).find(function (m) { return m.uid === a.byUid; })
+    : memberForName(a.by);
+  if (!byMember) return true;
+  if (a.kind === "checkin") return canSeeMember(byMember, "location");
+  if (a.kind === "money") return canSeeMember(byMember, "money");
+  return true;
+}
 // Initials for the avatar circle (photo shown when Google gives one).
 function initials(name) {
   const parts = String(name || "?").trim().split(/\s+/);
@@ -780,6 +941,11 @@ function showScreen() {
   const hasCircle = Boolean(state.circle);
   document.getElementById("setupScreen").hidden = hasCircle;
   document.getElementById("appScreen").hidden = !hasCircle;
+  // Inside the app the header is just the logo and the circle name;
+  // the big intro block stays only on the setup screen.
+  if (document.body) document.body.classList.toggle("in-app", hasCircle);
+  const topName = document.getElementById("topCircleName");
+  if (topName) topName.textContent = hasCircle ? state.circle.name : "";
   if (hasCircle) {
     document.getElementById("circleTitle").textContent = state.circle.name;
     document.getElementById("circleKind").textContent = "· " + state.circle.kind + " circle";
@@ -837,6 +1003,13 @@ function updateModeUI() {
   if (shareBtn) shareBtn.hidden = !(currentUser && state.circle && !isShared);
   const linkBtn = document.getElementById("copyInviteLinkBtn");
   if (linkBtn) linkBtn.hidden = !isShared;
+  // Copy code and Share only make sense for a shared circle — on a
+  // local-only circle there is no code or link to share, so hide them
+  // instead of leaving buttons that silently do nothing.
+  const copyBtn = document.getElementById("copyInviteBtn");
+  if (copyBtn) copyBtn.hidden = !isShared;
+  const shareBtn2 = document.getElementById("shareInviteBtn");
+  if (shareBtn2) shareBtn2.hidden = !isShared;
   if (hint) {
     hint.textContent = isShared
       ? "Share the invite code (above) with your people. They sign in with Google and join with that code."
@@ -953,7 +1126,7 @@ document.getElementById("setupForm").addEventListener("submit", function (e) {
 function firestoreReady() {
   if (!db) {
     console.error("Sharing is not ready: Firestore is not available.");
-    alert("Sharing isn't available right now. Your circle will stay on this device for now — please try again later.");
+    showNotice("Sharing isn't available right now. Your circle will stay on this device for now — please try again later.");
     return false;
   }
   return true;
@@ -971,17 +1144,20 @@ function readSetupFields() {
 // The creator becomes Admin.
 function createSharedCircle() {
   const msg = document.getElementById("sharedMsg");
-  if (!currentUser) {
-    if (msg) msg.textContent = "Please sign in with Google first, then tap “Create a shared circle” again.";
-    signInWithGoogle();
-    return;
-  }
-  if (!firestoreReady()) return;
   const fields = readSetupFields();
   if (!fields.circleName || !fields.yourName) {
     if (msg) msg.textContent = "Fill in the circle name and your name above first.";
     return;
   }
+  if (!currentUser) {
+    // Remember what was tapped, so creating carries on after sign-in
+    // instead of making the person tap again.
+    savePendingAction({ action: "createShared", circleName: fields.circleName, kind: fields.kind, yourName: fields.yourName });
+    if (msg) msg.textContent = "Signing in with Google — your shared circle will be created right after.";
+    signInWithGoogle();
+    return;
+  }
+  if (!firestoreReady()) return;
   const inviteCode = makeInviteCode();
   const ref = db.collection("circles").doc(); // auto id
   state = emptyState();
@@ -1027,17 +1203,20 @@ function createSharedCircle() {
 // then you are added as a Member of that circle.
 function joinSharedCircle(code, yourName) {
   const msg = document.getElementById("joinMsg");
-  if (!currentUser) {
-    if (msg) msg.textContent = "Please sign in with Google first, then tap “Join a shared circle” again.";
-    signInWithGoogle();
-    return Promise.resolve(false);
-  }
-  if (!firestoreReady()) return Promise.resolve(false);
   const clean = String(code || "").trim().toUpperCase();
   if (!clean || !yourName) {
     if (msg) msg.textContent = "Enter an invite code and your name.";
     return Promise.resolve(false);
   }
+  if (!currentUser) {
+    // Remember what was tapped, so joining carries on after sign-in
+    // instead of making the person tap again.
+    savePendingAction({ action: "join", code: clean, name: yourName });
+    if (msg) msg.textContent = "Signing in with Google — you'll join the circle right after.";
+    signInWithGoogle();
+    return Promise.resolve(false);
+  }
+  if (!firestoreReady()) return Promise.resolve(false);
   return db.collection("circleInvites").doc(clean).get().then(function (invDoc) {
     if (!invDoc.exists) {
       if (msg) msg.textContent = "No shared circle found with that invite code. Check the code and try again.";
@@ -1158,7 +1337,12 @@ function declineJoinRequest(reqId) {
 // Move the current local-only circle up to Firestore, then switch
 // this browser to shared mode. The local data becomes the shared data.
 function shareLocalCircle() {
-  if (!currentUser) { signInWithGoogle(); return; }
+  if (!currentUser) {
+    savePendingAction({ action: "shareLocal" });
+    showNotice("Signing in with Google — your circle will be shared right after.");
+    signInWithGoogle();
+    return;
+  }
   if (!firestoreReady()) return;
   if (!state.circle) return;
   if (sharedMode) return; // already shared
@@ -1186,10 +1370,10 @@ function shareLocalCircle() {
     attachSharedCircle(ref.id);
     save(state);
     showScreen();
-    alert("This circle is now shared. Invite code: " + inviteCode + " — share it with your people.");
+    showNotice("This circle is now shared. Invite code: " + inviteCode + " — share it with your people.");
   }).catch(function (err) {
     console.error("Could not share this circle:", err);
-    alert("Sorry, we couldn't share this circle. Please try again.");
+    showNotice("Sorry, we couldn't share this circle. Please try again.");
   });
 }
 
@@ -1221,6 +1405,7 @@ function unreadCount() {
   const me = currentUser ? currentUser.uid : null;
   let n = 0;
   state.activity.forEach(function (a) {
+    if (!activityVisible(a)) return;
     if (a.at <= seen) return;
     if (me && a.byUid === me) return;
     if (!me && a.by && a.by === myDisplayName()) return;
@@ -1242,7 +1427,7 @@ function renderNotifications() {
   if (countEl) { countEl.hidden = n === 0; countEl.textContent = n ? String(n) : ""; }
   if (muteBtn) muteBtn.textContent = isMuted() ? "Unmute this circle" : "Mute this circle";
   const seen = seenAt();
-  const items = (state.activity || []).slice().reverse().slice(0, 12);
+  const items = (state.activity || []).slice().reverse().filter(activityVisible).slice(0, 12);
   let html = "";
   const pending = state.joinRequests || [];
   if (can("manage") && pending.length) {
@@ -1314,8 +1499,9 @@ function renderHome() {
   if (title) title.textContent = state.circle ? state.circle.name : "Welcome back";
   if (sub) sub.textContent = state.circle ? (state.circle.kind + " circle · " + state.members.length + " member" + (state.members.length === 1 ? "" : "s") + " · " + (sharedMode ? "Shared" : "Only on this device")) : "";
   const open = unclaimedCount();
-  const total = state.money.reduce(function (sum, m) { return sum + Number(m.amount); }, 0);
-  const balances = moneyBalances();
+  const visibleMoney = visibleMoneyEntries();
+  const total = visibleMoney.reduce(function (sum, m) { return sum + Number(m.amount); }, 0);
+  const balances = moneyBalances(visibleMoney);
   const moneyLine = balances.pairwise.length
     ? esc(balances.pairwise[0].from) + " owes " + esc(balances.pairwise[0].to) + " " + money(balances.pairwise[0].amount) +
       (balances.pairwise.length > 1 ? " · " + (balances.pairwise.length - 1) + " more" : "")
@@ -1330,7 +1516,7 @@ function renderHome() {
   }
   const act = document.getElementById("homeActivity");
   if (act) {
-    const log = (state.activity || []).slice().reverse();
+    const log = (state.activity || []).slice().reverse().filter(activityVisible);
     if (log.length) {
       act.innerHTML = log.slice(0, 8).map(function (a) {
         return '<div class="card activity-row"><span class="activity-tag">' + esc(activityLabel(a.kind)) + '</span><span>' + esc(a.text) + '</span></div>';
@@ -1340,8 +1526,11 @@ function renderHome() {
       state.messages.slice(-3).reverse().forEach(function (m) { items.push({ label: "Chat", text: memberDisplayName({ name: m.who }) + ": " + m.text }); });
       state.stories.slice(-3).reverse().forEach(function (s) { items.push({ label: "Story", text: memberDisplayName({ name: s.who }) + ": " + (s.text || (s.videoURL ? "shared a video" : s.photoURL ? "shared a photo" : "")) }); });
       state.helpRequests.slice(-3).reverse().forEach(function (r) { items.push({ label: "Request", text: r.title + " — for " + r.who }); });
-      state.checkins.slice(-3).reverse().forEach(function (c) { items.push({ label: "Check-in", text: memberDisplayName({ name: c.who }) + " is at " + c.where }); });
-      state.money.slice(-3).reverse().forEach(function (m) { items.push({ label: "Money", text: m.what + " — " + money(m.amount) + " paid by " + m.paidBy }); });
+      state.checkins.slice(-3).reverse().forEach(function (c) {
+        if (!canSeeMember(memberForName(c.who), "location")) return;
+        items.push({ label: "Check-in", text: memberDisplayName({ name: c.who }) + " is at " + c.where });
+      });
+      visibleMoneyEntries().slice(-3).reverse().forEach(function (m) { items.push({ label: "Money", text: m.what + " — " + money(m.amount) + " paid by " + m.paidBy }); });
       act.innerHTML = items.length
         ? items.slice(0, 5).map(function (it) { return '<div class="card activity-row"><span class="activity-tag">' + esc(it.label) + '</span><span>' + esc(it.text) + '</span></div>'; }).join("")
         : "<p>Nothing yet — when your circle posts, claims or shares, it will show up here.</p>";
@@ -1481,6 +1670,7 @@ function bestSlots() {
     AVAIL_SLOTS.forEach(function (slot) {
       const free = state.members.filter(function (m) {
         if (m.pending) return false;
+        if (!canSeeMember(m, "schedule")) return false;
         const p = (state.availPatterns || {})[availKeyFor(m)];
         return p && p[day] && p[day][slot] === "free";
       }).map(function (m) { return memberDisplayName(m); });
@@ -1514,11 +1704,23 @@ function renderAvailability() {
       AVAIL_SLOTS.forEach(function (slot) {
         const free = state.members.filter(function (m) {
           if (m.pending) return false;
+          if (!canSeeMember(m, "schedule")) return false;
           const p = (state.availPatterns || {})[availKeyFor(m)];
           return p && p[day] && p[day][slot] === "free";
         }).map(function (m) { return memberDisplayName(m); });
         if (free.length) html += '<div class="card avail-row"><span><strong>' + day + ' ' + slot + '</strong> — ' + esc(free.join(", ")) + ' free</span></div>';
       });
+    });
+    // Someone who set a usual week but stopped sharing it: say so
+    // plainly where their times would have been, instead of leaving
+    // a gap. Your own week is always shown to you.
+    state.members.forEach(function (m) {
+      if (m.pending || isSelfMember(m) || memberShares(m, "schedule")) return;
+      const p = (state.availPatterns || {})[availKeyFor(m)];
+      const hasAny = p && Object.keys(p).some(function (d) {
+        return p[d] && Object.keys(p[d]).some(function (s) { return p[d][s]; });
+      });
+      if (hasAny) html += '<p class="small">' + esc(memberDisplayName(m)) + " isn't sharing their schedule.</p>";
     });
     ov.innerHTML = html || "<p>No usual times set yet — set your week above and they'll show up here.</p>";
   }
@@ -1526,6 +1728,12 @@ function renderAvailability() {
   if (ex) {
     const list = state.availExceptions || [];
     ex.innerHTML = list.length ? list.map(function (e) {
+      const owner = (state.members || []).find(function (m) {
+        return (e.uid && m.uid === e.uid) || memberDisplayName(m) === e.who;
+      });
+      if (owner && !canSeeMember(owner, "schedule")) {
+        return '<div class="card avail-row"><span>' + esc(e.who) + " isn't sharing their schedule.</span></div>";
+      }
       return '<div class="card avail-row"><span><strong>' + esc(e.date) + ' ' + esc(e.slot) + '</strong> — ' + esc(e.who) + ' is ' + esc(e.status) + (e.note ? ' · ' + esc(e.note) : '') + '</span>' +
         ' <button type="button" class="small-btn secondary" data-remove-exception="' + e.id + '">Remove</button></div>';
     }).join("") : "<p>No one-off changes.</p>";
@@ -1533,6 +1741,10 @@ function renderAvailability() {
   const leg = document.getElementById("availLegacy");
   if (leg) {
     leg.innerHTML = state.availability.length ? state.availability.map(function (a) {
+      const owner = memberForName(a.who);
+      if (owner && !canSeeMember(owner, "schedule")) {
+        return '<div class="card"><strong>' + esc(a.who) + "</strong> isn't sharing their schedule.</div>";
+      }
       return '<div class="card"><strong>' + esc(a.who) + '</strong> — ' + esc(a.when) + '<br>' + esc(a.note || "") + '</div>';
     }).join("") : "<p>No older notes.</p>";
   }
@@ -1611,7 +1823,8 @@ function renderChat() {
         const reply = m.replyTo
           ? '<span class="reply-quote">↩ ' + esc(m.replyTo.who) + ': ' + esc(m.replyTo.text) + "</span><br>"
           : "";
-        return "<p>" + reply + "<strong>" + esc(m.who) + ":</strong> " + esc(m.text) +
+        const when = m.at ? ' <span class="msg-time">' + esc(formatWhen(m.at)) + '</span>' : "";
+        return "<p>" + reply + "<strong>" + esc(m.who) + ":</strong> " + esc(m.text) + when +
           ' <button type="button" class="small-btn' + (liked ? " liked" : "") + '" data-like-msg="' + i + '">♥ ' + (likes.length ? likes.length : "Like") + "</button>" +
           ' <button type="button" class="small-btn secondary" data-reply-msg="' + i + '">Reply</button>' +
           (canMod ? ' <button type="button" class="small-btn secondary" data-delete-msg="' + i + '">Remove</button>' : "") + "</p>";
@@ -1625,8 +1838,13 @@ function renderChat() {
 function renderCheckins() {
   document.getElementById("checkins").innerHTML = state.checkins.length
     ? state.checkins.map(function (c) {
+        const owner = memberForName(c.who);
+        if (owner && !canSeeMember(owner, "location")) {
+          return '<div class="card"><strong>' + esc(c.who) + "</strong> isn't sharing their location.</div>";
+        }
+        const when = c.at ? formatWhen(c.at) : (c.when || "");
         return '<div class="card"><strong>' + esc(c.who) + '</strong> is at ' + esc(c.where) +
-          ' <span class="small">(' + esc(c.when) + ')</span></div>';
+          (when ? ' <span class="small">(' + esc(when) + ')</span>' : "") + '</div>';
       }).join("")
     : "<p>No check-ins yet — let the circle know where you are.</p>";
 }
@@ -1647,7 +1865,8 @@ function renderStories() {
         }
         const likes = Array.isArray(s.likes) ? s.likes : [];
         const liked = likes.indexOf(likeKey()) >= 0;
-        return '<div class="card"><strong>' + esc(s.who) + '</strong>' + media +
+        const when = s.at ? '<span class="story-time"> · ' + esc(formatWhen(s.at)) + '</span>' : "";
+        return '<div class="card"><strong>' + esc(s.who) + '</strong>' + when + media +
           (s.text ? '<p>' + esc(s.text) + '</p>' : "") +
           '<p><button type="button" class="small-btn' + (liked ? " liked" : "") + '" data-like-story="' + i + '">♥ ' + (likes.length ? likes.length : "Like") + "</button>" +
           (canMod ? ' <button type="button" class="small-btn secondary" data-delete-story="' + i + '">Remove</button>' : "") + "</p></div>";
@@ -1757,7 +1976,8 @@ function moneyAddToDate(dateStr, frequency) {
 // back. pairwise: [{ from, to, amount }] — "from owes to amount".
 // net[name]: positive means the circle owes them, negative means
 // they owe the circle. paid[name] / owed[name] are lifetime totals.
-function moneyBalances() {
+function moneyBalances(list) {
+  const entries = list || state.money || [];
   const pair = {}; // "debtor|creditor" -> cents owed
   const paid = {}; const owed = {};
   function addPair(debtor, creditor, cents) {
@@ -1766,7 +1986,7 @@ function moneyBalances() {
     pair[key] = (pair[key] || 0) + cents;
     if (pair[key] <= 0) delete pair[key];
   }
-  (state.money || []).forEach(function (m) {
+  entries.forEach(function (m) {
     const amt = Number(m.amount) || 0;
     paid[m.paidBy] = (paid[m.paidBy] || 0) + amt;
     const shares = m.owedBy || computeShares(m.amount, m.split);
@@ -1776,7 +1996,14 @@ function moneyBalances() {
       addPair(p, m.paidBy, cents);
     });
   });
-  (state.moneySettlements || []).forEach(function (s) {
+  // When only some entries are visible (a member stopped sharing
+  // money), only count money paid back between people who can be seen.
+  const settlements = list
+    ? (state.moneySettlements || []).filter(function (s) {
+        return canSeeMember(memberForName(s.from), "money") || canSeeMember(memberForName(s.to), "money");
+      })
+    : (state.moneySettlements || []);
+  settlements.forEach(function (s) {
     const cents = toCents(s.amount);
     // "from" paid "to" back: what from owes to drops by that amount.
     const key = s.from + "|" + s.to;
@@ -1809,19 +2036,24 @@ function moneyBalances() {
 // Monthly summary for one month ("YYYY-MM"): per person, what they
 // paid, what they owed, and their balance that month (settlements
 // in that month count as paid back).
-function moneyMonthlySummary(monthStr) {
+function moneyMonthlySummary(monthStr, list) {
+  const entries = list || state.money || [];
   const people = {};
   function person(p) {
     if (!people[p]) people[p] = { name: p, paid: 0, owed: 0, settled: 0, balance: 0 };
     return people[p];
   }
-  (state.money || []).forEach(function (m) {
+  entries.forEach(function (m) {
     if (monthStr && moneyMonthOf(m) !== monthStr) return;
     person(m.paidBy).paid += Number(m.amount) || 0;
     const shares = m.owedBy || computeShares(m.amount, m.split);
     Object.keys(shares).forEach(function (p) { person(p).owed += Number(shares[p]) || 0; });
   });
-  (state.moneySettlements || []).forEach(function (s) {
+  (list
+    ? (state.moneySettlements || []).filter(function (s) {
+        return canSeeMember(memberForName(s.from), "money") || canSeeMember(memberForName(s.to), "money");
+      })
+    : (state.moneySettlements || [])).forEach(function (s) {
     if (monthStr && moneyDateStr(s.at).slice(0, 7) !== monthStr) return;
     person(s.from).settled += Number(s.amount) || 0;
     person(s.to).settled -= Number(s.amount) || 0;
@@ -1836,9 +2068,9 @@ function moneyMonthlySummary(monthStr) {
   }).sort(function (a, b) { return a.name.localeCompare(b.name); });
 }
 // Totals per category for one month ("YYYY-MM", or "" for all time).
-function moneyCategoryTotals(monthStr) {
+function moneyCategoryTotals(monthStr, list) {
   const totals = {};
-  (state.money || []).forEach(function (m) {
+  (list || state.money || []).forEach(function (m) {
     if (monthStr && moneyMonthOf(m) !== monthStr) return;
     const cat = m.category || "Other";
     totals[cat] = (totals[cat] || 0) + (Number(m.amount) || 0);
@@ -1948,11 +2180,12 @@ function openSettleForm(from, to, amount) {
 }
 // The money log as a spreadsheet file (CSV). Pure — no download,
 // so it can be tested and reused.
-function buildMoneyCsv() {
+function buildMoneyCsv(list) {
+  const entries = list || state.money || [];
   function q(v) { return '"' + String(v === undefined || v === null ? "" : v).replace(/"/g, '""') + '"'; }
   const lines = [];
   lines.push(["Date", "What", "Category", "Paid by", "Amount", "Split", "Owed by"].map(q).join(","));
-  state.money.slice().sort(function (a, b) { return (a.at || 0) - (b.at || 0); }).forEach(function (m) {
+  entries.slice().sort(function (a, b) { return (a.at || 0) - (b.at || 0); }).forEach(function (m) {
     const owed = Object.keys(m.owedBy || {}).map(function (p) { return p + " " + money(m.owedBy[p]); }).join("; ");
     lines.push([
       m.at ? moneyDateStr(m.at) : "", m.what, m.category || "Other", m.paidBy,
@@ -1963,19 +2196,23 @@ function buildMoneyCsv() {
   lines.push("");
   lines.push(["Settlements — money paid back"].map(q).join(","));
   lines.push(["Date", "From", "To", "Amount"].map(q).join(","));
-  (state.moneySettlements || []).slice().sort(function (a, b) { return (a.at || 0) - (b.at || 0); }).forEach(function (s) {
+  (list
+    ? (state.moneySettlements || []).filter(function (s) {
+        return canSeeMember(memberForName(s.from), "money") || canSeeMember(memberForName(s.to), "money");
+      })
+    : (state.moneySettlements || [])).slice().sort(function (a, b) { return (a.at || 0) - (b.at || 0); }).forEach(function (s) {
     lines.push([s.at ? moneyDateStr(s.at) : "", s.from, s.to, (Number(s.amount) || 0).toFixed(2)].map(q).join(","));
   });
   lines.push("");
   lines.push(["Who owes whom now"].map(q).join(","));
   lines.push(["From", "To", "Amount"].map(q).join(","));
-  moneyBalances().pairwise.forEach(function (b) {
+  moneyBalances(list).pairwise.forEach(function (b) {
     lines.push([b.from, b.to, b.amount.toFixed(2)].map(q).join(","));
   });
   return lines.join("\n");
 }
 function downloadMoneyCsv() {
-  const csv = buildMoneyCsv();
+  const csv = buildMoneyCsv(visibleMoneyEntries());
   if (typeof Blob === "undefined" || typeof URL === "undefined" || !URL.createObjectURL) {
     showNotice("Couldn't download the file on this device — try again in the browser.");
     return;
@@ -1998,8 +2235,9 @@ function moneyMonthOf(m) {
 }
 function renderMoney() {
   postDueRecurring();
-  const total = state.money.reduce(function (sum, m) { return sum + Number(m.amount); }, 0);
-  const balances = moneyBalances();
+  const visible = visibleMoneyEntries();
+  const total = visible.reduce(function (sum, m) { return sum + Number(m.amount); }, 0);
+  const balances = moneyBalances(visible);
   const canAdd = can("money");
   const summaryEl = document.getElementById("moneySummary");
   if (summaryEl) {
@@ -2018,6 +2256,20 @@ function renderMoney() {
     html += '</div>';
     summaryEl.innerHTML = html;
   }
+  // "Paid by?" is a member picker, not free text — a typed name used
+  // to create a phantom person in the balances. Pick from the circle.
+  [["moneyWho"], ["recWho"]].forEach(function (pair) {
+    const sel = document.getElementById(pair[0]);
+    if (!sel) return;
+    const names = moneyMemberNames(state.members);
+    const cur = sel.value;
+    sel.innerHTML = names.map(function (n) {
+      return '<option value="' + esc(n) + '">' + esc(n) + '</option>';
+    }).join("");
+    if (names.indexOf(cur) >= 0) sel.value = cur;
+    else if (names.indexOf(myDisplayName()) >= 0) sel.value = myDisplayName();
+    else if (names.length) sel.value = names[0];
+  });
   // "For" checkboxes: who this expense is for (a subset is fine).
   const forList = document.getElementById("moneyForList");
   if (forList) {
@@ -2055,6 +2307,9 @@ function renderMoney() {
   if (logEl) {
     logEl.innerHTML = shown.length
       ? shown.slice().reverse().map(function (m) {
+          if (!canSeeMember(memberForName(m.paidBy), "money")) {
+            return '<div class="card"><strong>' + esc(m.paidBy) + "</strong> isn't sharing money.</div>";
+          }
           const owed = Object.keys(m.owedBy || {}).map(function (p) { return esc(p) + " " + money(m.owedBy[p]); }).join(", ");
           return '<div class="card"><strong>' + esc(m.what) + '</strong> — <strong>' + money(m.amount) +
             '</strong> <span class="small">paid by ' + esc(m.paidBy) + (m.category ? ' · ' + esc(m.category) : "") +
@@ -2066,8 +2321,11 @@ function renderMoney() {
   // Money paid back.
   const settleEl = document.getElementById("moneySettlements");
   if (settleEl) {
-    settleEl.innerHTML = (state.moneySettlements || []).length
-      ? state.moneySettlements.slice().reverse().map(function (s) {
+    const visibleSettlements = (state.moneySettlements || []).filter(function (s) {
+      return canSeeMember(memberForName(s.from), "money") || canSeeMember(memberForName(s.to), "money");
+    });
+    settleEl.innerHTML = visibleSettlements.length
+      ? visibleSettlements.slice().reverse().map(function (s) {
           return '<div class="card"><strong>' + esc(s.from) + ' paid ' + esc(s.to) + ' ' + money(s.amount) + '</strong>' +
             (s.at ? ' <span class="small">' + new Date(s.at).toLocaleDateString() + '</span>' : "") + '</div>';
         }).join("")
@@ -2079,6 +2337,9 @@ function renderMoney() {
     const active = (state.moneyRecurring || []).filter(function (r) { return r.active; });
     recEl.innerHTML = active.length
       ? active.map(function (r) {
+          if (!canSeeMember(memberForName(r.paidBy), "money")) {
+            return '<div class="card"><strong>' + esc(r.paidBy) + "</strong> isn't sharing money.</div>";
+          }
           return '<div class="card"><strong>' + esc(r.what) + '</strong> — <strong>' + money(r.amount) + '</strong>' +
             ' <span class="small">paid by ' + esc(r.paidBy) + ' · ' + esc(r.frequency || "monthly") +
             ' · next on ' + esc(r.nextDate || "") + '</span>' +
@@ -2091,8 +2352,8 @@ function renderMoney() {
   const sumEl = document.getElementById("moneySummaries");
   if (sumEl) {
     const monthLabel = moneyMonth ? moneyMonth : "All time";
-    const cats = moneyCategoryTotals(moneyMonth);
-    const rows = moneyMonthlySummary(moneyMonth);
+    const cats = moneyCategoryTotals(moneyMonth, visible);
+    const rows = moneyMonthlySummary(moneyMonth, visible);
     let html = '<div class="card"><h3>' + esc(monthLabel) + ' by category</h3>' +
       (cats.length
         ? cats.map(function (c) { return '<p class="part"><span>' + esc(c.category) + '</span><strong>' + money(c.total) + '</strong></p>'; }).join("")
@@ -2271,13 +2532,14 @@ document.addEventListener("click", function (e) {
     if (m.role === "admin" && state.members.filter(function (x) { return x.role === "admin" && !x.pending; }).length <= 1) {
       return deny("This is the only person running the circle. Pass it on to someone else first.");
     }
-    if (!confirm("Remove " + memberDisplayName(m) + " from this circle? They'll lose access straight away. Their past messages, claims and money entries stay with their name.")) return;
-    state.members = state.members.filter(function (x) { return x.id !== m.id; });
-    rebuildMemberLists();
-    logActivity("member", memberDisplayName(m) + " was removed from the circle");
-    save(state);
-    renderAll();
-    updateModeUI();
+    showConfirm("Remove " + memberDisplayName(m) + " from this circle? They'll lose access straight away. Their past messages, claims and money entries stay with their name.", function () {
+      state.members = state.members.filter(function (x) { return x.id !== m.id; });
+      rebuildMemberLists();
+      logActivity("member", memberDisplayName(m) + " was removed from the circle");
+      save(state);
+      renderAll();
+      updateModeUI();
+    }, "Remove");
     return;
   }
   // Moderate: remove a chat message or a Story (Admin/Adult only).
@@ -2543,6 +2805,7 @@ onSubmit("chatForm", function () {
     id: state.nextId++,
     who: myDisplayName(),
     text: text,
+    at: Date.now(),
     likes: [],
     replyTo: replying ? { who: chatReplyTo.who, text: chatReplyTo.text } : null
   });
@@ -2559,7 +2822,7 @@ onSubmit("checkinForm", function () {
     id: state.nextId++,
     who: myDisplayName(),
     where: where,
-    when: "Just now"
+    at: Date.now()
   });
   logActivity("checkin", myDisplayName() + " is at " + where);
 });
@@ -2737,7 +3000,7 @@ onSubmit("moneyForm", function () {
   if (!can("money")) return deny("Your role in this circle can't add money entries yet. Ask the Host if you need it changed.");
   const what = document.getElementById("moneyWhat").value.trim();
   const amount = parseFloat(document.getElementById("moneyAmount").value) || 0;
-  const paidBy = document.getElementById("moneyWho").value.trim() || myDisplayName();
+  const paidBy = document.getElementById("moneyWho").value || myDisplayName();
   if (!what || amount <= 0 || !paidBy) { showNotice("Add what it was for, how much, and who paid."); return; }
   const category = document.getElementById("moneyCategory") ? document.getElementById("moneyCategory").value : "Other";
   const splitType = document.getElementById("moneySplitType") ? document.getElementById("moneySplitType").value : "even";
@@ -2776,7 +3039,7 @@ onSubmit("moneyRecurringForm", function () {
   if (!can("money")) return deny("Your role in this circle can't add money entries yet. Ask the Host if you need it changed.");
   const what = document.getElementById("recWhat").value.trim();
   const amount = parseFloat(document.getElementById("recAmount").value) || 0;
-  const paidBy = document.getElementById("recWho").value.trim() || myDisplayName();
+  const paidBy = document.getElementById("recWho").value || myDisplayName();
   if (!what || amount <= 0 || !paidBy) { showNotice("Add what it is, how much, and who pays it."); return; }
   const startEl = document.getElementById("recStart");
   const start = (startEl && startEl.value) ? startEl.value : moneyTodayStr();
@@ -2852,25 +3115,31 @@ function leaveCircle() {
     showNotice("You're the person running this circle. Pass it on to another Adult or Leader first, then you can leave.");
     return;
   }
-  if (!confirm("Leave “" + state.circle.name + "”? You won't be able to open it again unless someone invites you back.")) return;
-  const me = myMember();
-  if (me) state.members = state.members.filter(function (x) { return x.id !== me.id; });
-  rebuildMemberLists();
-  if (sharedMode && db && circleDocId) {
-    saveSharedNow();
-    forgetCircle(circleDocId);
-  }
-  detachShared();
-  state = emptyState();
-  saveLocal(state);
-  showScreen();
+  showConfirm("Leave “" + state.circle.name + "”? You won't be able to open it again unless someone invites you back.", function () {
+    const me = myMember();
+    if (me) state.members = state.members.filter(function (x) { return x.id !== me.id; });
+    rebuildMemberLists();
+    if (sharedMode && db && circleDocId) {
+      saveSharedNow();
+      forgetCircle(circleDocId);
+    }
+    detachShared();
+    state = emptyState();
+    saveLocal(state);
+    showScreen();
+  }, "Leave");
 }
 
 function deleteSharedCircle() {
   if (myRole() !== "admin") return deny("Only the person who runs this circle can delete it.");
   if (!sharedMode || !db || !circleDocId) return;
-  if (!confirm("Delete “" + state.circle.name + "” for everyone? This removes the circle, its chat, Request Board, Stories, money and goals for all members. This can't be undone.")) return;
-  if (!confirm("Are you sure? Everyone in the circle will lose access.")) return;
+  showConfirm("Delete “" + state.circle.name + "” for everyone? This removes the circle, its chat, Request Board, Stories, money and goals for all members. This can't be undone.", function () {
+    showConfirm("Are you sure? Everyone in the circle will lose access.", function () {
+      deleteSharedCircleNow();
+    }, "Yes, delete it");
+  }, "Delete");
+}
+function deleteSharedCircleNow() {
   const docId = circleDocId;
   const code = state.circle.inviteCode;
   db.collection("circles").doc(docId).delete().then(function () {
@@ -2894,14 +3163,14 @@ document.getElementById("resetInviteBtn").addEventListener("click", resetInviteC
 
 // --- Delete circle and start over (local circles) ---
 document.getElementById("freshBtn").addEventListener("click", function () {
-  if (confirm("Delete this circle and start over? This clears everything on this device.")) {
+  showConfirm("Delete this circle and start over? This clears everything on this device.", function () {
     // Leaves a shared circle behind in Firestore (other members keep
     // it) — this only leaves it on this device and clears the local copy.
     detachShared();
     state = emptyState();
     save(state);
     showScreen();
-  }
+  }, "Delete");
 });
 
 // --- Shared-circle buttons ---
@@ -2918,22 +3187,20 @@ document.getElementById("copyInviteBtn").addEventListener("click", function () {
   const code = state.circle && state.circle.inviteCode ? state.circle.inviteCode : "";
   if (!code) return;
   function done() { document.getElementById("copyInviteBtn").textContent = "Copied!"; setTimeout(function () { document.getElementById("copyInviteBtn").textContent = "Copy code"; }, 1500); }
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(code).then(done, function () { prompt("Copy this invite code:", code); });
-  } else {
-    prompt("Copy this invite code:", code);
-  }
+  copyText(code, function (ok) {
+    if (ok) done();
+    else showNotice("Couldn't copy automatically — your invite code is " + code + ".");
+  });
 });
 
 document.getElementById("copyInviteLinkBtn").addEventListener("click", function () {
   const link = inviteLink();
   if (!link) return;
   function done() { document.getElementById("copyInviteLinkBtn").textContent = "Copied!"; setTimeout(function () { document.getElementById("copyInviteLinkBtn").textContent = "Copy link"; }, 1500); }
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(link).then(done, function () { prompt("Copy this invite link:", link); });
-  } else {
-    prompt("Copy this invite link:", link);
-  }
+  copyText(link, function (ok) {
+    if (ok) done();
+    else showNotice("Couldn't copy automatically — your invite link is " + link + ".");
+  });
 });
 document.getElementById("chatReplyCancel").addEventListener("click", function () {
   chatReplyTo = null;
@@ -2977,17 +3244,18 @@ document.addEventListener("click", function (e) {
   menu.hidden = true;
 });
 document.addEventListener("keydown", function (e) {
-  if (e.key === "Escape") { const menu = document.getElementById("profileMenu"); if (menu) menu.hidden = true; closeComposer(); }
+  if (e.key === "Escape") { const menu = document.getElementById("profileMenu"); if (menu) menu.hidden = true; closeComposer(); closeConfirm(); }
 });
 document.getElementById("shareInviteBtn").addEventListener("click", function () {
   const link = inviteLink();
   if (!link) return;
   if (navigator.share) {
     navigator.share({ title: "Join my Circall circle", text: "Join my circle on Circall", url: link }).catch(function () { /* dismissed */ });
-  } else if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(link).then(function () { showNotice("Invite link copied — send it to your people."); }, function () { prompt("Copy this invite link:", link); });
   } else {
-    prompt("Copy this invite link:", link);
+    copyText(link, function (ok) {
+      if (ok) showNotice("Invite link copied — send it to your people.");
+      else showNotice("Couldn't copy automatically — your invite link is " + link + ".");
+    });
   }
 });
 

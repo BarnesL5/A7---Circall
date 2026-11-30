@@ -11,11 +11,56 @@ Someone posts a need, others claim a part of it, and everyone can see
 who is free, where people have checked in, and what the circle is
 working toward.
 
-> **Name note:** “Circall” is a provisional working name. A preliminary
-> web screen found no exact family/group app called Circall, but it is
-> **not** a trademark clearance — no USPTO status check and no domain
-> check were done. Do a proper trademark/domain check before any
-> app-store listing, domain purchase, or branding spend.
+> **Name note:** “Circall” is a provisional working name. A proper
+> check done 2026-11-30 found the USPTO filing for CIRCALL (serial
+> 85610338, GOGOLOOK, filed 2012-04-27) is **DEAD / abandoned
+> 2013-03-29** — it was never registered — and no live US trademark
+> for CIRCALL was found. `circall.com` is registered and parked for
+> sale at about $19,995, with no live site on it. This is **not**
+> legal trademark clearance — get a lawyer / full clearance before
+> any app-store listing, domain purchase, or branding spend.
+
+## What’s in v2 Phase 4 — Polish (first batch)
+
+- **Real times everywhere** — check-ins store a real date and time and
+  show it (old check-ins that only said “Just now” are given the time
+  they were brought up to date; the place and person are unchanged).
+  New chat messages store a time and show a small date/time next to
+  the message, and Stories show the time they were posted.
+- **“Paid by?” is a member picker** — for one-off expenses and for
+  repeating expenses. No more typed names, so a typo can no longer
+  create a phantom person in the balances.
+- **Sharing toggles now mean something** — turning off Share schedule /
+  Share location / Share money hides that thing from *other* members
+  (their availability, check-ins, money entries, balances and activity
+  about it), with a plain note where it would have been, e.g. “Alex
+  isn’t sharing money.” You still see your own. Nothing is deleted.
+- **Copy / Share only when shared** — Copy code, Copy link and Share
+  in the profile menu are hidden until the circle is shared, so a
+  local-only circle no longer shows buttons that do nothing.
+- **Create / Join / Share carries on after sign-in** — if you tap
+  “Create a shared circle”, “Join a shared circle” or “Share this
+  circle” while signed out, the app remembers what you tapped and
+  carries on with it right after Google sign-in, instead of making
+  you tap again.
+- **The logo is in the app** — Circall logo 2 (refined icon) is the
+  favicon and touch icon (`logo-192.png`, `logo-512.png`), the icon
+  sits in the in-app header, and the full logo (`logo-full.png`) is
+  on the setup screen. The purple theme is unchanged.
+- **Page details** — a description, theme colour `#8f2ec7`, and Open
+  Graph tags, so a shared link looks like a real product.
+- **Footer, rewritten** — Circall v2 Phase 4, a short work-in-progress
+  note, and a privacy note (members only, no tracking, no banks).
+- **Smaller in-app header** — inside the app the header is just the
+  logo and the circle name. The big purple intro block stays only on
+  the setup screen.
+- **No more browser pop-ups** — every `alert()`, `confirm()` and
+  `prompt()` is gone. Notices appear in the app, questions that need
+  a yes/no (remove a member, leave, delete, start over) use an
+  in-app confirm card, and copy buttons fall back to showing the
+  code or link in plain words when the clipboard isn’t available.
+- **No Firebase change needed for Phase 4** — no rule or config
+  change; everything above works on the existing setup.
 
 ## What’s in v2 Phase 3 — Money, complete without banks
 
@@ -116,8 +161,9 @@ The easiest way to share a link is **GitHub Pages** — see
    `https://BarnesL5.github.io/A7---Circall/`
 
 **Important — what the hosted version is and isn’t:**
-- It is a **demo webapp**. If you do **not** sign in, each visitor
-  starts with their own empty circle, saved only in their own browser.
+- It is a **webapp** (not an app-store app, on purpose). If you do
+  **not** sign in, each visitor starts with their own empty circle,
+  saved only in their own browser.
 - If you **do** sign in with Google and create or join a **shared**
   circle, that circle lives in Firestore and everyone who joins it
   with the invite code sees the same members, Request Board, chat and
@@ -387,6 +433,29 @@ The technical summary, for the person setting it up:
   badge (`#helpBadge`) is hidden when there are 0 unclaimed parts
   (`badge.hidden = !n` in `renderHelp()`), and shows the count
   otherwise.
+
+- **v2 Phase 4 — Polish (first batch):** check-ins now store `at`
+  (a timestamp; migration in `migrateState()` gives old check-ins
+  the time they were brought up to date), new chat messages store
+  `at` and render it via `formatWhen()`, Stories render their stored
+  `at`. “Paid by?” is a `<select>` (`#moneyWho`, `#recWho`) filled
+  from the circle’s members in `renderMoney()`. Sharing is enforced
+  by `memberShares()` / `canSeeMember()` / `visibleMoneyEntries()` /
+  `activityVisible()` — availability, check-ins, money (log,
+  balances, summaries, settlements, recurring, CSV, Home totals)
+  and the activity feed all filter to what the viewer may see, with
+  a plain “isn’t sharing …” note in place of hidden entries; data
+  is never deleted. Copy code / Copy link / Share are hidden in
+  `updateModeUI()` until the circle is shared. A tap on Create /
+  Join / Share while signed out is saved under
+  `circall-webapp-pending-v1` (`savePendingAction()` /
+  `resumePendingAction()`, run from `onAuthStateChanged`) and
+  carried on after sign-in. Logo files are `logo-192.png`,
+  `logo-512.png`, `logo-icon.png`, `logo-full.png` (logo 2, refined);
+  the in-app header is compact via `body.in-app` in `showScreen()`.
+  `showConfirm()` (in-app card, `#confirmOverlay`) and `copyText()`
+  replace every `alert()` / `confirm()` / `prompt()` — grep finds
+  no live calls left. No Firebase rule or config change.
 
 ## What’s NOT done yet
 

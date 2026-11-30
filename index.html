@@ -4,10 +4,23 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Circall — One circle for everyday life</title>
+  <meta name="description" content="Circall — one circle for everyday life: schedules, requests, chat, check-ins, Stories, goals and a simple money log for your family or group.">
+  <meta name="theme-color" content="#8f2ec7">
+  <meta property="og:title" content="Circall — One circle for everyday life">
+  <meta property="og:description" content="One circle for a family or group: schedules, a Request Board, chat, check-ins, Stories, goals, and a simple money log — so you ask the circle, not one person.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://BarnesL5.github.io/A7---Circall/">
+  <meta property="og:image" content="https://BarnesL5.github.io/A7---Circall/logo-full.svg">
+  <link rel="icon" type="image/svg+xml" href="logo-icon.svg">
+  <link rel="apple-touch-icon" href="logo-icon.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <header class="top">
+    <div class="top-compact">
+      <img class="top-logo" src="logo-icon.svg" alt="Circall logo">
+      <span class="top-compact-name">Circall · <span id="topCircleName"></span></span>
+    </div>
     <h1>Circall</h1>
     <p class="tagline">No surprises. No awkward asking.</p>
     <p class="intro">
@@ -19,6 +32,8 @@
 
   <!-- FIRST SCREEN: create or join a circle. Nothing is pre-filled. -->
   <main id="setupScreen" class="setup">
+    <img class="setup-logo" src="logo-full.svg" alt="Circall logo">
+    <p id="setupNotice" class="notice" hidden></p>
     <div class="card setup-card" id="inviteBanner" hidden></div>
     <div class="card setup-card" id="myCirclesCard" hidden>
       <h2>Your circles</h2>
@@ -376,7 +391,7 @@
         <form id="moneyRecurringForm">
           <input id="recWhat" type="text" placeholder="What? e.g. Rent share" required>
           <input id="recAmount" type="number" step="0.01" min="0" placeholder="Amount ($)" required>
-          <input id="recWho" type="text" placeholder="Paid by?" required>
+          <select id="recWho" aria-label="Paid by?"></select>
           <select id="recCategory" aria-label="Category">
             <option>Groceries</option><option>Transport</option><option>Home</option>
             <option>Eating out</option><option>Streaming &amp; bills</option><option>Health</option>
@@ -399,7 +414,7 @@
         <form id="moneyForm">
           <input id="moneyWhat" type="text" placeholder="What? e.g. Groceries" required>
           <input id="moneyAmount" type="number" step="0.01" min="0" placeholder="Amount ($)" required>
-          <input id="moneyWho" type="text" placeholder="Paid by?" required>
+          <select id="moneyWho" aria-label="Paid by?"></select>
           <select id="moneyCategory" aria-label="Category">
             <option>Groceries</option><option>Transport</option><option>Home</option>
             <option>Eating out</option><option>Streaming &amp; bills</option><option>Health</option>
@@ -472,11 +487,30 @@
 
   <footer>
     <p class="small">
-      Circall is a work in progress — a friendly place for one family
-      or group to coordinate everyday life. Sign in with Google to
-      share your circle with others.
+      <strong>Circall — v2 Phase 4.</strong> One circle for everyday
+      life: schedules, requests, chat, check-ins, Stories, goals, and
+      a simple money log.
+    </p>
+    <p class="small">
+      Still a work in progress — new bits are added as the circle grows.
+    </p>
+    <p class="small">
+      Only members of a circle can see it. No tracking, no banks,
+      no card details.
     </p>
   </footer>
+
+  <!-- In-app confirm card (replaces the browser's confirm pop-up). -->
+  <div id="confirmOverlay" class="composer-overlay" hidden>
+    <div class="card composer-card" role="dialog" aria-label="Please confirm">
+      <h3>Are you sure?</h3>
+      <p id="confirmText"></p>
+      <div class="actions">
+        <button id="confirmYesBtn" type="button" class="primary">Yes</button>
+        <button id="confirmNoBtn" type="button" class="secondary">Cancel</button>
+      </div>
+    </div>
+  </div>
 
   <!-- Firebase (compat SDK, no build step) for Google sign-in + shared circles -->
   <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
