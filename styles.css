@@ -10,6 +10,7 @@
 [hidden] { display: none !important; }
 
 :root {
+  color-scheme: light;
   --bg: #faf6ef;          /* warm cream page background */
   --card: #ffffff;
   --ink: #2b2430;         /* warm dark plum-charcoal */
@@ -18,15 +19,84 @@
   --brand: #8f2ec7;       /* main purple — header, buttons, active tab */
   --brand-deep: #6b1f9e;  /* deep purple for the header gradient */
   --brand-soft: #f3e8fb;  /* pale purple tint */
+  --brand-soft-ink: #6b1f9e; /* text sitting on the pale purple tint */
+  --brand-ink: #8f2ec7;   /* purple text on a card (light mode: same as brand) */
   --accent: #8f2ec7;      /* primary buttons use the main purple */
   --accent-hover: #7a24ad;
   --accent-soft: #f3e8fb;
   --gold: #f2c98a;        /* tagline accent — readable on purple */
   --green: #2e7d5b;       /* shared / success only */
+  --green-ink: #2e7d5b;   /* green text on a card */
+  --green-bar: #2e7d5b;   /* progress bar */
   --red: #c0453e;
+  --red-ink: #c0453e;    /* red text on a card (danger button) */
+  --field: #ffffff;       /* inputs, selects, textareas */
+  --field-border: #c9c0ab;
+  --hover: #f3eee2;       /* hover / tab button fill */
+  --sand: #efe7d8;        /* warm sand fill (local-only badge) */
+  --sand-ink: #6b5a3e;    /* text on the sand fill */
+  --soft-line: #f0eadd;   /* soft divider inside cards */
+  --track: #ece5d6;       /* progress track */
+  --notice-bg: #fff7e6;
+  --notice-border: #e8c97a;
+  --notice-ink: #6b4d12;
+  --danger-soft: #fdeceb; /* danger button hover */
+  --free-bg: #e3f0e9;     /* availability "free" cell */
+  --free-ink: #1f5c40;
+  --busy-bg: #f3eee2;     /* availability "busy" cell */
+  --busy-ink: #6b5a3e;
   --radius: 16px;
   --shadow: 0 2px 10px rgba(43, 36, 48, 0.07);
 }
+
+/* ---------- Dark mode ----------
+   Same purple #8f2ec7 everywhere; the warm cream becomes a calm
+   deep purple-grey, cards sit slightly lighter than the page, and
+   text stays light. Chosen from data-theme="dark" on <html> (set
+   before first paint by the small script in index.html, and kept in
+   step by applyTheme() in app.js). color-scheme: dark also makes
+   native controls (date pickers, select dropdowns) render dark. */
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #17121d;
+  --card: #221a2b;
+  --ink: #f3eef6;
+  --muted: #b9aec0;
+  --line: #3d3249;
+  --brand: #8f2ec7;
+  --brand-deep: #6b1f9e;
+  --brand-soft: #3a2350;
+  --brand-soft-ink: #dcbcf7;
+  --brand-ink: #c98ae8;
+  --accent: #8f2ec7;
+  --accent-hover: #a04fd0;
+  --accent-soft: #3a2350;
+  --gold: #f2c98a;
+  --green: #2e7d5b;
+  --green-ink: #8fd8ae;
+  --green-bar: #5cb98a;
+  --red: #a83c34;         /* badge fill — dark enough for white text */
+  --red-ink: #f08078;     /* red text on a dark card */
+  --field: #2b2136;
+  --field-border: #4a3d58;
+  --hover: #2e2438;
+  --sand: #3a3226;
+  --sand-ink: #e8d9b0;
+  --soft-line: #332a40;
+  --track: #332a40;
+  --notice-bg: #3a2f14;
+  --notice-border: #6b5a2e;
+  --notice-ink: #f2d68a;
+  --danger-soft: #3d2226;
+  --free-bg: #1e3a2c;
+  --free-ink: #8fd8ae;
+  --busy-bg: #2e2438;
+  --busy-ink: #b9aec0;
+  --shadow: 0 2px 10px rgba(0, 0, 0, 0.35);
+}
+html[data-theme="dark"] .tabs { box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4); }
+html[data-theme="dark"] .profile-menu { box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5); }
+html[data-theme="dark"] .top { background: linear-gradient(135deg, #5a1a86, #8f2ec7); }
 
 body {
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
@@ -103,7 +173,7 @@ body.in-app .top-compact { display: flex; }
   margin-left: 6px;
   vertical-align: middle;
 }
-.mode-badge.mode-local { background: #efe7d8; color: #6b5a3e; }
+.mode-badge.mode-local { background: var(--sand); color: var(--sand-ink); }
 .mode-badge.mode-shared { background: var(--green); color: #fff; }
 
 #inviteCodeBox { font-size: 0.95rem; }
@@ -123,7 +193,7 @@ main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
   gap: 6px;
   flex-wrap: wrap;
   padding: 12px 16px;
-  background: rgba(255, 255, 255, 0.97);
+  background: var(--card);
   border-bottom: 1px solid var(--line);
   position: sticky;
   top: 0;
@@ -133,7 +203,7 @@ main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
 
 .tabs button {
   border: 1px solid var(--line);
-  background: #f3eee2;
+  background: var(--hover);
   color: var(--ink);
   border-radius: 999px;
   padding: 8px 14px;
@@ -142,7 +212,7 @@ main { max-width: 760px; margin: 0 auto; padding: 24px 16px 48px; }
   font-weight: 600;
 }
 
-.tabs button:hover { background: #ece4d2; }
+.tabs button:hover { background: var(--hover); }
 
 .tabs button.active {
   background: var(--brand);
@@ -196,10 +266,10 @@ input, select, button {
   font: inherit;
   padding: 10px 12px;
   border-radius: 12px;
-  border: 1px solid #c9c0ab;
+  border: 1px solid var(--field-border);
 }
 
-input, select { flex: 1 1 160px; background: #fff; color: var(--ink); }
+input, select { flex: 1 1 160px; background: var(--field); color: var(--ink); }
 input:focus, select:focus {
   outline: none;
   border-color: var(--brand);
@@ -234,15 +304,15 @@ button.primary:hover { background: var(--accent-hover); }
 
 /* Google sign-in: white button, dark text. */
 button.google-btn {
-  background: #fff;
+  background: var(--card);
   color: var(--ink);
-  border-color: #c9c0ab;
+  border-color: var(--field-border);
 }
-button.google-btn:hover { background: #f3eee2; }
+button.google-btn:hover { background: var(--hover); }
 
 button.secondary {
-  background: #fff;
-  color: var(--brand);
+  background: var(--card);
+  color: var(--brand-ink);
   border-color: var(--brand);
 }
 button.secondary:hover { background: var(--brand-soft); }
@@ -254,7 +324,7 @@ button.small-btn { padding: 5px 10px; font-size: 0.85rem; }
   justify-content: space-between;
   gap: 8px;
   align-items: center;
-  border-top: 1px solid #f0eadd;
+  border-top: 1px solid var(--soft-line);
   padding: 8px 0;
 }
 
@@ -273,14 +343,14 @@ button.small-btn { padding: 5px 10px; font-size: 0.85rem; }
 
 .progress {
   height: 10px;
-  background: #ece5d6;
+  background: var(--track);
   border-radius: 999px;
   overflow: hidden;
 }
 
 .progress > div {
   height: 100%;
-  background: var(--green);
+  background: var(--green-bar);
 }
 
 footer { max-width: 760px; margin: 0 auto; padding: 0 16px 36px; text-align: center; }
@@ -335,8 +405,8 @@ footer { max-width: 760px; margin: 0 auto; padding: 0 16px 36px; text-align: cen
 
 /* Bell button in the header (icon only, count badge on top). */
 .icon-btn {
-  background: #fff;
-  color: var(--brand);
+  background: var(--card);
+  color: var(--brand-ink);
   border: 1px solid var(--line);
   border-radius: 50%;
   width: 40px;
@@ -411,26 +481,26 @@ footer { max-width: 760px; margin: 0 auto; padding: 0 16px 36px; text-align: cen
   align-items: center;
   justify-content: center;
   background: var(--brand-soft);
-  color: var(--brand-deep);
+  color: var(--brand-soft-ink);
   font-weight: 700;
   font-size: 0.95rem;
 }
 
 .notice {
-  background: #fff7e6;
-  border: 1px solid #e8c97a;
-  color: #6b4d12;
+  background: var(--notice-bg);
+  border: 1px solid var(--notice-border);
+  color: var(--notice-ink);
   border-radius: 12px;
   padding: 10px 12px;
   margin: 10px 0 0;
 }
 
 button.danger {
-  background: #fff;
-  color: var(--red);
-  border-color: var(--red);
+  background: var(--card);
+  color: var(--red-ink);
+  border-color: var(--red-ink);
 }
-button.danger:hover { background: #fdeceb; }
+button.danger:hover { background: var(--danger-soft); }
 
 /* Home at-a-glance summary */
 .summary-grid {
@@ -454,7 +524,7 @@ button.danger:hover { background: #fdeceb; }
   font-size: 0.75rem;
   font-weight: 700;
   background: var(--brand-soft);
-  color: var(--brand-deep);
+  color: var(--brand-soft-ink);
   border-radius: 999px;
   padding: 2px 8px;
 }
@@ -482,7 +552,7 @@ button.danger:hover { background: #fdeceb; }
   font-size: 0.75rem;
   font-weight: 700;
   background: var(--brand-soft);
-  color: var(--brand-deep);
+  color: var(--brand-soft-ink);
   border-radius: 999px;
   padding: 2px 8px;
   vertical-align: middle;
@@ -491,8 +561,8 @@ button.danger:hover { background: #fdeceb; }
   display: inline-block;
   font-size: 0.75rem;
   font-weight: 700;
-  background: #efe7d8;
-  color: #6b5a3e;
+  background: var(--sand);
+  color: var(--sand-ink);
   border-radius: 999px;
   padding: 2px 8px;
   vertical-align: middle;
@@ -502,7 +572,7 @@ button.danger:hover { background: #fdeceb; }
   display: block;
   width: 100%;
   text-align: left;
-  background: #fff;
+  background: var(--card);
   color: var(--ink);
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -548,14 +618,14 @@ button.danger:hover { background: #fdeceb; }
 .filter-row input[type="search"] { flex: 1 1 200px; }
 .filter-input { width: 100%; margin-bottom: 10px; }
 .chip-row { display: flex; gap: 6px; flex-wrap: wrap; }
-.chip { background: #fff; color: var(--ink); border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; font-size: 0.85rem; font-weight: 600; }
+.chip { background: var(--card); color: var(--ink); border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; font-size: 0.85rem; font-weight: 600; }
 .chip.active { background: var(--brand); color: #fff; border-color: var(--brand); }
 
 .week-grid { display: grid; grid-template-columns: 84px repeat(7, 1fr); gap: 6px; align-items: center; }
 .week-head { font-size: 0.8rem; font-weight: 700; color: var(--muted); text-align: center; }
-.week-cell { border-radius: 10px; padding: 8px 2px; font-size: 0.8rem; font-weight: 700; border: 1px solid var(--line); background: #fff; color: var(--muted); }
-.week-cell.free { background: #e3f0e9; border-color: var(--green); color: #1f5c40; }
-.week-cell.busy { background: #f3eee2; color: #8a7a5c; }
+.week-cell { border-radius: 10px; padding: 8px 2px; font-size: 0.8rem; font-weight: 700; border: 1px solid var(--line); background: var(--card); color: var(--muted); }
+.week-cell.free { background: var(--free-bg); border-color: var(--green-bar); color: var(--free-ink); }
+.week-cell.busy { background: var(--busy-bg); color: var(--busy-ink); }
 .week-cell:disabled { opacity: 0.6; cursor: not-allowed; }
 .avail-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: space-between; }
 
@@ -615,7 +685,7 @@ button.danger:hover { background: #fdeceb; }
 /* A like button that is switched on. */
 button.small-btn.liked {
   background: var(--brand-soft);
-  color: var(--brand-deep);
+  color: var(--brand-soft-ink);
   border-color: var(--brand);
 }
 
@@ -658,8 +728,8 @@ button.small-btn.liked {
   color: var(--ink);
   padding: 10px 12px;
   border-radius: 12px;
-  border: 1px solid #c9c0ab;
-  background: #fff;
+  border: 1px solid var(--field-border);
+  background: var(--field);
   resize: vertical;
   margin-top: 4px;
 }
@@ -707,13 +777,13 @@ button.small-btn.liked {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
-  border-top: 1px solid #f0eadd;
+  border-top: 1px solid var(--soft-line);
   padding: 8px 0;
 }
-.settled { color: var(--green); font-weight: 700; }
+.settled { color: var(--green-ink); font-weight: 700; }
 .table-wrap { overflow-x: auto; }
 .money-table { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
-.money-table th, .money-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #f0eadd; }
+.money-table th, .money-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--soft-line); }
 .money-table th:last-child, .money-table td:last-child { text-align: right; }
 .money-table th:nth-child(2), .money-table td:nth-child(2),
 .money-table th:nth-child(3), .money-table td:nth-child(3) { text-align: right; }

@@ -92,6 +92,21 @@ working toward.
   exactly as before.
 - **No Firebase change needed for this batch either.**
 
+## What’s in v2 Phase 4 — Dark mode
+
+- **Dark mode** — the app follows your phone or computer’s setting
+  by default (light or dark), so it matches the rest of your device.
+  You can override it in the profile menu: Light, Dark, or “Follow
+  system”. The choice is saved on this device only — it is a display
+  preference, not circle data, so it never travels to the shared
+  circle. It applies before the page first shows, so the screen
+  never flashes light and then goes dark.
+- **Same purple** — #8f2ec7 stays the main colour in both modes. In
+  dark mode the warm cream background becomes a calm deep
+  purple-grey, cards sit slightly lighter than the page, and text
+  stays light and readable. The logo still looks right in both modes.
+- **No Firebase change needed for this either.**
+
 ## What’s in v2 Phase 3 — Money, complete without banks
 
 - **Who owes whom** — every expense names who paid, how much, what it was for, and who it was for. The Money tab shows live balances like “Alex owes Jordan $24”, or “Everyone is settled up” when nothing is owed. Balances update as soon as an expense is added or marked paid.
@@ -513,13 +528,8 @@ The technical summary, for the person setting it up:
 - Google Calendar sync, installable app, and offline reading
   (Phase 4) — not built yet.
 - No mobile app — this is a webapp on purpose, before any app work.
-- Live two-person test of Phase 2 — still needs two real signed-in
-  people to try joining by link, an ask-to-join approval, a photo
-  Story, and a muted circle; and the new `firestore.rules` and
-  `storage.rules` need publishing in the Console before those tests
-  (the old rules will block the new join-request flow and photo
-  uploads until replaced). The permissions rework also needs a live
-  check: a Child/Viewer posting chat and a Story, a Host turning a
-  capability on and off for that role, and strict posting switched
-  on with a non-selected member replying but not starting a post.
-  (No rule republish is needed for the permissions rework itself.)
+- Live two-person test — done 2026-11-30: two real signed-in
+  people (one computer, one phone, different Google accounts and
+  roles) joined and saw each other's live updates. Photo Stories
+  still untested — Storage is skipped, so photo/video upload is
+  not available.

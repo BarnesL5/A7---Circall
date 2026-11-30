@@ -105,6 +105,58 @@ function storageAvailable() {
   return STORAGE_ENABLED && typeof firebase !== "undefined" && !!firebase.storage;
 }
 
+// --- Dark mode ---
+// Colour mode is a device/display preference, not circle data, so it
+// lives only in this browser's localStorage and never in the shared
+// circle document. "system" (the default) follows the phone or
+// computer's setting; Light and Dark override it on this device.
+const THEME_KEY = "circall-theme-v1"; // "system" | "light" | "dark"
+function getThemeChoice() {
+  try {
+    const v = localStorage.getItem(THEME_KEY);
+    return v === "light" || v === "dark" ? v : "system";
+  } catch (e) { return "system"; }
+}
+function systemPrefersDark() {
+  try {
+    return typeof window !== "undefined" && window.matchMedia &&
+      window.matchMedia("(prefers-color-scheme: dark)").matches;
+  } catch (e) { return false; }
+}
+function resolveTheme(choice) {
+  if (choice === "dark") return "dark";
+  if (choice === "light") return "light";
+  return systemPrefersDark() ? "dark" : "light";
+}
+function applyTheme(choice) {
+  const chosen = choice || getThemeChoice();
+  const mode = resolveTheme(chosen);
+  const root = document && document.documentElement;
+  if (root && root.setAttribute) root.setAttribute("data-theme", mode);
+  const meta = document && document.querySelector ?
+    document.querySelector('meta[name="theme-color"]') : null;
+  if (meta && meta.setAttribute) meta.setAttribute("content", mode === "dark" ? "#17121d" : "#8f2ec7");
+  const sel = document.getElementById("themeSelect");
+  if (sel) sel.value = chosen;
+  return mode;
+}
+function setThemeChoice(choice) {
+  const v = choice === "light" || choice === "dark" ? choice : "system";
+  try { localStorage.setItem(THEME_KEY, v); } catch (e) { /* ignore */ }
+  applyTheme(v);
+}
+// When the choice is "Follow system" and the phone/computer switches
+// between light and dark, follow it without a reload.
+try {
+  const mq = (typeof window !== "undefined" && window.matchMedia) ?
+    window.matchMedia("(prefers-color-scheme: dark)") : null;
+  if (mq) {
+    const onSystemThemeChange = function () { if (getThemeChoice() === "system") applyTheme("system"); };
+    if (mq.addEventListener) mq.addEventListener("change", onSystemThemeChange);
+    else if (mq.addListener) mq.addListener(onSystemThemeChange);
+  }
+} catch (e) { /* older browser: the choice still works, just not live */ }
+
 function initAuth() {
   try {
     if (typeof firebase === "undefined" || !firebase.apps || !firebase.apps.length) {
@@ -3570,7 +3622,7 @@ document.getElementById("menuBtn").addEventListener("click", function (e) {
   const menu = document.getElementById("profileMenu");
   if (!menu) return;
   menu.hidden = !menu.hidden;
-  if (!menu.hidden) { renderSwitcher(); updateModeUI(); }
+  if (!menu.hidden) { renderSwitcher(); updateModeUI(); applyTheme(); }
 });
 document.addEventListener("click", function (e) {
   const menu = document.getElementById("profileMenu");
@@ -3601,7 +3653,12 @@ document.getElementById("signOutBtn").addEventListener("click", signOutGoogle);
 const setupGoogleBtn = document.getElementById("googleBtnSetup");
 if (setupGoogleBtn) setupGoogleBtn.addEventListener("click", signInWithGoogle);
 
+// --- Colour mode (Light / Dark / Follow system) in the profile menu ---
+const themeSel = document.getElementById("themeSelect");
+if (themeSel) themeSel.addEventListener("change", function () { setThemeChoice(themeSel.value); });
+
 // First paint: setup screen if no circle yet, otherwise the app.
+applyTheme();
 handleInviteParam();
 showScreen();
 initAuth();
