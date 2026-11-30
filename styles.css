@@ -790,3 +790,25 @@ button.small-btn.liked {
 #moneyForList label { display: flex; gap: 5px; align-items: center; font-weight: 400; }
 #moneyForList input { accent-color: var(--brand); }
 #moneySplitDetail { width: 100%; }
+
+/* ---------- Check-in map (OpenStreetMap via Leaflet) ----------
+   One pin per member, for their latest check-in that has a location.
+   The map sits on the card colour so it never shows a bright white
+   box; in dark mode the tiles themselves are darkened with a filter
+   on the tile layer only (markers and pop-ups stay as they are). */
+.checkin-map {
+  height: 280px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--card);
+  margin: 0 0 12px;
+  overflow: hidden;
+}
+.checkin-map .leaflet-container { font: inherit; }
+html[data-theme="dark"] .leaflet-tile-pane {
+  filter: invert(1) hue-rotate(180deg) brightness(0.92) contrast(0.95);
+}
+html[data-theme="dark"] .checkin-map { background: #17121d; }
+@media (max-width: 640px) {
+  .checkin-map { height: 240px; }
+}

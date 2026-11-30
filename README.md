@@ -107,6 +107,36 @@ working toward.
   stays light and readable. The logo still looks right in both modes.
 - **No Firebase change needed for this either.**
 
+## What’s in v2 Phase 4 — Check-in map
+
+- **A map on the Check-ins tab** — one pin per member, for their
+  latest check-in that has a location, labelled with their name, the
+  place, and the time. Older check-ins from the same member don’t
+  get extra pins — only the latest. Check-ins without a location
+  (old ones, and typed ones) stay in the list below the map as
+  before.
+- **“Use my location” is optional** — the check-in form has a “Use
+  my location” button that asks the browser for your location (the
+  browser asks permission itself). Typing a place still works
+  exactly as before, with no location. If you say no, or it fails,
+  the app just says so in plain words and lets you type the place.
+  Nothing is tracked in the background, and there is no location
+  history — a pin only moves when that person checks in again.
+- **Your sharing choice is respected** — a member who turned off
+  “Share location” does not appear on the map for other members.
+  They can still see their own pin.
+- **OpenStreetMap, not Google Maps** — the map is OpenStreetMap
+  tiles through Leaflet (free, no API key, no billing account, no
+  card on file). If the map can’t load (offline), the tab still
+  works as a list and says so. In dark mode the map tiles are
+  darkened to match, so there is no bright white box. Google Maps
+  is a possible later swap — it would need a Google Cloud billing
+  account and API key, which has not been agreed to.
+- **No Firebase change needed for this either** — the location
+  travels on the check-in itself (lat/lng next to the place and
+  time), inside the circle document the existing rules already
+  cover.
+
 ## What’s in v2 Phase 3 — Money, complete without banks
 
 - **Who owes whom** — every expense names who paid, how much, what it was for, and who it was for. The Money tab shows live balances like “Alex owes Jordan $24”, or “Everyone is settled up” when nothing is owed. Balances update as soon as an expense is added or marked paid.
@@ -514,6 +544,34 @@ The technical summary, for the person setting it up:
   choices are hidden while `STORAGE_ENABLED` is false
   (`updateComposerMedia()`); the upload code is untouched. No
   Firebase rule or config change.
+
+- **v2 Phase 4 — Check-in map:** Leaflet 1.9.4 from the public CDN
+  (`leaflet.css` in `<head>`, `leaflet.js` with `defer` before
+  `app.js`) with OpenStreetMap tiles — no API key, no billing.
+  `mapPins()` in `app.js` returns the latest check-in per member
+  with valid `lat`/`lng` (`validCoords()` checks the ranges) that
+  the viewer may see (`canSeeMember(owner, "location")`, so a
+  member who turned off Share location is not pinned for others
+  but still sees their own). `renderCheckinMap()` (called from
+  `renderCheckins()`) creates the map lazily, refreshes markers on
+  every render, fits the view to the pins (zoom 13 for one pin),
+  and removes the map + shows a plain note when Leaflet is
+  unavailable or there are no pins. `refreshCheckinMap()` runs
+  when the Check-ins tab opens (the map has no size while hidden)
+  and on window `load` (Leaflet loads deferred, after `app.js`).
+  “Use my location” (`#checkinLocBtn`) uses
+  `navigator.geolocation.getCurrentPosition` once, on tap only;
+  a decline / failure / missing API shows a plain notice and the
+  typed place still works; the coords are kept only in
+  `pendingCheckinLoc` until the check-in is posted, then stored as
+  `lat`/`lng` on that check-in (only added when present, so old
+  and typed check-ins keep working and no `undefined` fields are
+  written). Editing a check-in changes the place text only — the
+  pin stays where it was. Dark mode darkens the tiles via a CSS
+  filter on `.leaflet-tile-pane` under `html[data-theme="dark"]`
+  (`.checkin-map` in `styles.css`, 280px high, 240px on phones).
+  No Firebase rule or config change; Google Maps was deliberately
+  not wired in (billing account + API key not agreed).
 
 ## What’s NOT done yet
 

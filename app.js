@@ -1951,7 +1951,134 @@ function renderCheckins() {
             ' <button type="button" class="small-btn secondary" data-delete-checkin="' + c.id + '">Delete</button>' : "") + '</div>';
       }).join("")
     : "<p>No check-ins yet — let the circle know where you are.</p>";
+  renderCheckinMap();
 }
+
+// --- Check-in map (OpenStreetMap via Leaflet) ---
+// One pin per member, for their latest check-in that has a location.
+// Coordinates are stored on the check-in itself (lat/lng, next to
+// the place and time already stored), so they travel in the circle
+// document like everything else — no new Firebase field or rule.
+// Nothing is tracked in the background and no location history is
+// kept: only the latest check-in per member is pinned, and only
+// while it is their latest. A member who turned off "Share location"
+// is not pinned for other members (they still see their own).
+function validCoords(lat, lng) {
+  return typeof lat === "number" && typeof lng === "number" &&
+    isFinite(lat) && isFinite(lng) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
+}
+// The check-ins to pin: latest one per member that has coordinates
+// and that the person using the app may see.
+function mapPins() {
+  const byWho = {};
+  (state.checkins || []).forEach(function (c) {
+    if (!validCoords(c.lat, c.lng)) return;
+    const owner = memberForName(c.who);
+    if (owner && !canSeeMember(owner, "location")) return;
+    const prev = byWho[c.who];
+    if (!prev || (c.at || 0) >= (prev.at || 0)) byWho[c.who] = c;
+  });
+  return Object.keys(byWho).map(function (k) { return byWho[k]; });
+}
+function leafletAvailable() {
+  return typeof window !== "undefined" && window.L && typeof window.L.map === "function";
+}
+let checkinMap = null;    // the Leaflet map, once created
+let checkinMarkers = [];  // markers currently on it
+function renderCheckinMap() {
+  const mapEl = document.getElementById("checkinMap");
+  const noteEl = document.getElementById("checkinMapNote");
+  if (!mapEl) return;
+  const pins = mapPins();
+  // Leaflet didn't load (offline, or the CDN was blocked): the tab
+  // still works as a list — say so in plain words, don't break it.
+  if (!leafletAvailable()) {
+    if (checkinMap) { try { checkinMap.remove(); } catch (e) { /* ignore */ } checkinMap = null; checkinMarkers = []; }
+    mapEl.hidden = true;
+    if (noteEl) { noteEl.hidden = false; noteEl.textContent = "The map needs an internet connection to load — your check-ins are listed below."; }
+    return;
+  }
+  if (!pins.length) {
+    if (checkinMap) { try { checkinMap.remove(); } catch (e) { /* ignore */ } checkinMap = null; checkinMarkers = []; }
+    mapEl.hidden = true;
+    if (noteEl) {
+      noteEl.hidden = false;
+      noteEl.textContent = state.checkins.length
+        ? "Only check-ins shared with a location show on the map."
+        : "No check-ins yet — check in with your location to see it on the map.";
+    }
+    return;
+  }
+  if (noteEl) noteEl.hidden = true;
+  mapEl.hidden = false;
+  try {
+    if (!checkinMap) {
+      checkinMap = window.L.map("checkinMap");
+      window.L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+        maxZoom: 19,
+        attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+      }).addTo(checkinMap);
+    }
+    checkinMarkers.forEach(function (m) { try { checkinMap.removeLayer(m); } catch (e) { /* ignore */ } });
+    checkinMarkers = pins.map(function (c) {
+      const when = c.at ? formatWhen(c.at) : "";
+      const marker = window.L.marker([c.lat, c.lng]).addTo(checkinMap);
+      marker.bindPopup("<strong>" + esc(c.who) + "</strong><br>" + esc(c.where) +
+        (when ? "<br>" + esc(when) : ""));
+      return marker;
+    });
+    if (pins.length === 1) checkinMap.setView([pins[0].lat, pins[0].lng], 13);
+    else checkinMap.fitBounds(window.L.latLngBounds(pins.map(function (c) { return [c.lat, c.lng]; })).pad(0.2));
+  } catch (e) { /* the map failed — the list below still works */ }
+}
+// The map is made while its tab may be hidden, so it has no size yet.
+// When the Check-ins tab opens, give it its size again.
+function refreshCheckinMap() {
+  if (!checkinMap) { renderCheckinMap(); return; }
+  try { checkinMap.invalidateSize(); } catch (e) { /* ignore */ }
+}
+// Leaflet loads deferred, after app.js runs — draw the map once the
+// page (and Leaflet) has finished loading.
+if (typeof window !== "undefined" && window.addEventListener) {
+  window.addEventListener("load", renderCheckinMap);
+}
+
+// "Use my location" on the check-in form: one tap, only when the
+// person asks for it. The browser asks permission itself; nothing
+// is tracked in the background, and the location is only kept for
+// the next check-in (as lat/lng on that check-in), never as a
+// history. Typing a place still works exactly as before.
+let pendingCheckinLoc = null; // { lat, lng } for the next check-in, or null
+function updateCheckinLocUI() {
+  const btn = document.getElementById("checkinLocBtn");
+  const note = document.getElementById("checkinLocNote");
+  if (btn) btn.textContent = pendingCheckinLoc ? "Location added — tap to remove" : "Use my location";
+  if (note) {
+    note.hidden = !pendingCheckinLoc;
+    note.textContent = pendingCheckinLoc ? "Your location will be shared with this check-in, as a pin on the map." : "";
+  }
+}
+document.getElementById("checkinLocBtn").addEventListener("click", function () {
+  if (!can("checkins")) return deny("Your role in this circle can't post check-ins yet. Ask the Host if you need it changed.");
+  if (pendingCheckinLoc) { pendingCheckinLoc = null; updateCheckinLocUI(); return; }
+  const geo = (typeof navigator !== "undefined") ? navigator.geolocation : null;
+  if (!geo || !geo.getCurrentPosition) {
+    showNotice("Your browser can't share your location — just type the place instead.");
+    return;
+  }
+  geo.getCurrentPosition(function (pos) {
+    const lat = pos && pos.coords ? pos.coords.latitude : null;
+    const lng = pos && pos.coords ? pos.coords.longitude : null;
+    if (!validCoords(lat, lng)) {
+      showNotice("Couldn't get your location — just type the place instead.");
+      return;
+    }
+    pendingCheckinLoc = { lat: lat, lng: lng };
+    updateCheckinLocUI();
+  }, function () {
+    showNotice("Couldn't get your location — just type the place instead.");
+  }, { timeout: 10000 });
+});
 
 // Stories live on their own tab now, next to Chat. A Story can be
 // text, a photo, or a short video — old text/photo Stories keep working.
@@ -2735,6 +2862,8 @@ function applyEdit() {
     const where = (document.getElementById("editWhere").value || "").trim();
     if (!where) return editFail("Say where you are.");
     c.where = where;
+    // The map pin stays where it was: editing the place text does
+    // not move it (the location is set when the check-in is made).
     logActivity("checkin", myDisplayName() + " is at " + where);
   } else return;
   closeEdit();
@@ -2781,6 +2910,9 @@ document.querySelectorAll(".tabs button").forEach(function (btn) {
     document.querySelectorAll(".tab").forEach(function (t) { t.classList.remove("active"); });
     btn.classList.add("active");
     document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
+    // Opening the Check-ins tab: give the map its size again (it was
+    // made while hidden, so it has no size until now).
+    if (btn.dataset.tab === "checkins") refreshCheckinMap();
   });
 });
 
@@ -3172,12 +3304,19 @@ onSubmit("chatForm", function () {
 onSubmit("checkinForm", function () {
   if (!can("checkins")) return deny("Your role in this circle can't post check-ins yet. Ask the Host if you need it changed.");
   const where = document.getElementById("checkinWhere").value.trim();
-  state.checkins.push({
+  // Coordinates only travel on the check-in when the person tapped
+  // "Use my location" — they are added as plain lat/lng fields, so
+  // old and typed check-ins (no lat/lng) keep working as before.
+  const entry = {
     id: state.nextId++,
     who: myDisplayName(),
     where: where,
     at: Date.now()
-  });
+  };
+  if (pendingCheckinLoc) { entry.lat = pendingCheckinLoc.lat; entry.lng = pendingCheckinLoc.lng; }
+  state.checkins.push(entry);
+  pendingCheckinLoc = null;
+  updateCheckinLocUI();
   logActivity("checkin", myDisplayName() + " is at " + where);
 });
 
