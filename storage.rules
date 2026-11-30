@@ -1,0 +1,64 @@
+rules_version = '2';
+
+// Circall — Storage rules (v2 Phase 2: photo Stories)
+// ----------------------------------------------------
+// What this file is:
+//   The rules for photo uploads in Firebase Storage. Photos live under
+//   circles/{circleId}/stories/... — one photo per Story.
+//
+// What these rules do:
+//   - Only members of a circle can read or upload its photos. The rule
+//     checks membership by reading the circle document in Firestore
+//     (the same member list the Firestore rules use).
+//   - Only the people who run a circle can delete a photo (moderation).
+//   - Uploads must be images and under 5 MB.
+//   - Everything else is denied.
+//
+// Known limits, stated plainly:
+//   - The membership check reads Firestore from Storage rules. If that
+//     cross-service check ever causes trouble, the fallback is a
+//     signed-in-only rule (request.auth != null) — weaker, but it keeps
+//     photos working while the membership check is fixed.
+//   - As with Firestore, the fine-grained role limits (for example, a
+//     viewer posting a photo) are enforced in the app code, not here.
+//
+// How to publish these rules:
+//   1. In Firebase Console, go to Build > Storage. If Storage is not
+//      set up yet, click "Get started" (start in test mode, then
+//      replace the rules with this file — test-mode rules are open).
+//   2. Open the "Rules" tab, paste the contents of this file, and
+//      click Publish.
+//   Or with the Firebase CLI: "firebase deploy --only storage".
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function circleDoc(circleId) {
+      return /databases/(default)/documents/circles/$(circleId);
+    }
+    function isMember(circleId) {
+      return request.auth != null
+        && firestore.exists(circleDoc(circleId))
+        && request.auth.uid in firestore.get(circleDoc(circleId)).data.memberUids;
+    }
+    function isAdmin(circleId) {
+      return request.auth != null
+        && firestore.exists(circleDoc(circleId))
+        && request.auth.uid in firestore.get(circleDoc(circleId)).data.adminUids;
+    }
+
+    // One photo per Story, under its circle.
+    match /circles/{circleId}/{fileName} {
+      allow read: if isMember(circleId);
+      allow create: if isMember(circleId)
+        && request.resource.size < 5 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*');
+      allow update: if false;
+      allow delete: if isAdmin(circleId);
+    }
+
+    // Everything else: deny by default.
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -11,7 +11,7 @@
     <h1>Circall</h1>
     <p class="tagline">No surprises. No awkward asking.</p>
     <p class="intro">
-      One circle for a family or group: schedules, a help board, chat,
+      One circle for a family or group: schedules, a Request Board, chat,
       check-ins, Stories, goals, and a simple money log — so you ask the
       circle, not one person.
     </p>
@@ -19,6 +19,7 @@
 
   <!-- FIRST SCREEN: create or join a circle. Nothing is pre-filled. -->
   <main id="setupScreen" class="setup">
+    <div class="card setup-card" id="inviteBanner" hidden></div>
     <div class="card setup-card" id="myCirclesCard" hidden>
       <h2>Your circles</h2>
       <p class="hint">Pick a circle to open, or make a new one below.</p>
@@ -58,7 +59,7 @@
       <h2>Share with your family / group</h2>
       <p class="hint">
         A shared circle is one everyone in it can see — the same members,
-        help board, chat and money, updated live. Everyone signs in
+        Request Board, chat and money, updated live. Everyone signs in
         with Google.
       </p>
       <p class="small">
@@ -96,26 +97,53 @@
     <div class="circle-bar">
       <div class="circle-bar-top">
         <p class="circle-title-row"><strong id="circleTitle"></strong> <span id="circleKind" class="small"></span> <span id="modeBadge" class="mode-badge mode-local">On this device only</span></p>
-        <label class="switcher-label" id="switcherWrap" hidden>Switch circle
-          <select id="circleSwitcher"></select>
-        </label>
+        <div class="header-actions">
+          <button id="notifBtn" type="button" class="icon-btn" aria-label="What's new">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg>
+            <span id="notifCount" class="badge" hidden></span>
+          </button>
+          <button id="menuBtn" type="button" class="menu-btn" aria-label="Profile and circle menu" aria-haspopup="true">
+            <img id="profilePhoto" class="avatar" alt="" hidden>
+            <span id="menuAvatarInitials" class="avatar avatar-initials" hidden>?</span>
+          </button>
+        </div>
+        <div id="profileMenu" class="profile-menu" hidden>
+          <div class="menu-section menu-profile">
+            <p class="menu-name-row"><strong id="menuName">Guest</strong> <span id="roleBadge" class="role-badge" hidden></span></p>
+            <p class="small" id="authStatus">Not signed in — sign in with Google to share your circle</p>
+          </div>
+          <div class="menu-section">
+            <button id="googleBtn" type="button" class="google-btn menu-item">Sign in with Google</button>
+            <button id="signOutBtn" type="button" class="secondary menu-item" hidden>Sign out</button>
+            <button id="shareLocalBtn" type="button" class="secondary menu-item" hidden>Share this circle</button>
+          </div>
+          <div class="menu-section" id="menuCirclesSection" hidden>
+            <h3>Change circle</h3>
+            <div id="menuCirclesList"></div>
+          </div>
+          <div class="menu-section">
+            <button id="leaveBtn" type="button" class="secondary menu-item" hidden>Leave this circle</button>
+            <button id="deleteSharedBtn" type="button" class="danger menu-item" hidden>Delete this circle</button>
+            <button id="freshBtn" type="button" class="secondary menu-item">Delete circle &amp; start over</button>
+          </div>
+          <div class="menu-section menu-invite">
+            <p class="small" id="modeNote">Only on this device. Sign in with Google to share this circle.</p>
+            <p id="inviteCodeBox" class="small" hidden>Invite code: <strong id="inviteCodeText"></strong> <span id="inviteExpiry" class="small"></span></p>
+            <div class="actions">
+              <button id="copyInviteBtn" type="button" class="small-btn">Copy code</button>
+              <button id="copyInviteLinkBtn" type="button" class="small-btn">Copy link</button>
+              <button id="shareInviteBtn" type="button" class="small-btn primary">Share</button>
+            </div>
+          </div>
+        </div>
       </div>
-      <p id="inviteCodeBox" class="small" hidden>Invite code: <strong id="inviteCodeText"></strong> <button id="copyInviteBtn" type="button" class="small-btn">Copy invite code</button> <span id="inviteExpiry" class="small"></span></p>
-      <p id="modeNote" class="small">Only on this device. Sign in with Google to share this circle.</p>
-      <p class="signed-in-row"><img id="profilePhoto" class="avatar" alt="" hidden> <strong>Signed in as:</strong> <span id="whoami"></span> <span id="roleBadge" class="role-badge" hidden></span> <span id="authStatus" class="small">(Not signed in — sign in with Google to share your circle)</span></p>
-      <button id="googleBtn" type="button" class="google-btn">
-        Sign in with Google
-      </button>
-      <button id="signOutBtn" type="button" class="secondary" hidden>
-        Sign out
-      </button>
-      <button id="shareLocalBtn" type="button" class="secondary" hidden>
-        Share this circle
-      </button>
-      <div class="actions">
-        <button id="leaveBtn" type="button" class="secondary" hidden>Leave this circle</button>
-        <button id="deleteSharedBtn" type="button" class="danger" hidden>Delete this circle</button>
-        <button id="freshBtn" type="button" class="secondary">Delete circle &amp; start over</button>
+      <div id="notifPanel" class="card" hidden>
+        <h3>What's new</h3>
+        <div id="notifList"></div>
+        <div class="actions">
+          <button id="markReadBtn" type="button" class="small-btn">Mark all read</button>
+          <button id="muteBtn" type="button" class="small-btn secondary">Mute this circle</button>
+        </div>
       </div>
       <p id="notice" class="notice" hidden></p>
     </div>
@@ -125,7 +153,7 @@
       <button type="button" data-tab="home" class="active">Home</button>
       <button type="button" data-tab="circle">Circle</button>
       <button type="button" data-tab="availability">Availability</button>
-      <button type="button" data-tab="help">Help Board <span id="helpBadge" class="badge"></span></button>
+      <button type="button" data-tab="help">Request Board <span id="helpBadge" class="badge"></span></button>
       <button type="button" data-tab="chat">Chat</button>
       <button type="button" data-tab="checkins">Check-ins &amp; Stories</button>
       <button type="button" data-tab="money">Money</button>
@@ -138,6 +166,7 @@
         <h2 id="homeTitle">Welcome back</h2>
         <p class="hint" id="homeSubtitle">Here is your circle at a glance.</p>
         <div id="homeSummary" class="summary-grid"></div>
+        <div id="digestCard" class="card"></div>
         <h3>Latest activity</h3>
         <div id="homeActivity"></div>
       </section>
@@ -183,6 +212,11 @@
           <div class="card">
             <label class="setting-row"><input type="checkbox" id="settingStories"> Children and viewers can post Stories</label>
             <label class="setting-row"><input type="checkbox" id="settingAvailability"> Children and viewers can set their own availability</label>
+            <label class="setting-row"><input type="checkbox" id="settingApproval"> Ask before someone new joins</label>
+          </div>
+          <div id="joinRequestsCard" class="card" hidden>
+            <h3>People asking to join</h3>
+            <div id="joinRequestsList"></div>
           </div>
           <h3>Invite code</h3>
           <p class="small">The current code runs out after 30 days. Replacing it stops the old code from working.</p>
@@ -203,27 +237,56 @@
       <section id="tab-availability" class="tab">
         <h2>Shared availability</h2>
         <p class="hint">Who is free when — so plans don't need 20 messages to figure out.</p>
-        <div id="availability"></div>
-        <h3>Add availability</h3>
-        <form id="availForm">
-          <input id="availWho" type="text" placeholder="Who?" required>
-          <input id="availWhen" type="text" placeholder="When? e.g. Sat 9–11am" required>
-          <input id="availNote" type="text" placeholder="Note, e.g. Free for pickup">
-          <button type="submit">Add</button>
+        <h3>My usual week</h3>
+        <p class="hint">Tap a box to change it: not set, Free, then Busy. This is your usual week.</p>
+        <div id="availPattern"></div>
+        <h3>Who's free when</h3>
+        <div id="availOverview"></div>
+        <h3>One-off changes</h3>
+        <p class="hint">A day off, a late shift, a trip — anything different from your usual week.</p>
+        <form id="availExceptionForm">
+          <input id="availExDate" type="date" required>
+          <select id="availExSlot">
+            <option>Morning</option>
+            <option>Afternoon</option>
+            <option>Evening</option>
+          </select>
+          <select id="availExStatus">
+            <option value="free">Free</option>
+            <option value="busy">Busy</option>
+          </select>
+          <input id="availExNote" type="text" placeholder="Note, e.g. Day off">
+          <button type="submit">Add change</button>
         </form>
         <p id="availPermNote" class="small"></p>
+        <div id="availExceptions"></div>
+        <h3>Notes from before</h3>
+        <p class="small">Older availability notes, kept from before — nothing was deleted.</p>
+        <div id="availLegacy"></div>
       </section>
 
-      <!-- 3. HELP BOARD -->
+      <!-- 3. REQUEST BOARD -->
       <section id="tab-help" class="tab">
-        <h2>Help Board</h2>
+        <h2>Request Board</h2>
         <p class="hint">Ask the circle, not a person. Post a need, split it into parts, and anyone can claim a part.</p>
+        <div class="filter-row">
+          <input id="helpSearch" type="search" placeholder="Search requests…">
+          <span class="chip-row">
+            <button type="button" data-help-filter="all" class="chip active">All</button>
+            <button type="button" data-help-filter="open" class="chip">Open</button>
+            <button type="button" data-help-filter="claimed" class="chip">Claimed</button>
+            <button type="button" data-help-filter="done" class="chip">Done</button>
+          </span>
+        </div>
         <div id="helpBoard"></div>
         <h3>Post a need</h3>
         <form id="helpForm">
-          <input id="helpTitle" type="text" placeholder="What do you need? e.g. Help with Saturday shop" required>
+          <input id="helpTitle" type="text" placeholder="What do you need? e.g. Saturday food shop" required>
           <input id="helpWho" type="text" placeholder="Who needs it?" required>
           <input id="helpParts" type="text" placeholder="Parts, separated by commas: buy, collect, deliver" required>
+          <select id="helpWhen">
+            <option value="">No time yet</option>
+          </select>
           <button type="submit">Post need</button>
         </form>
         <p id="helpNote" class="small"></p>
@@ -233,6 +296,7 @@
       <section id="tab-chat" class="tab">
         <h2>Circle chat</h2>
         <p class="hint">Chat for this circle only.</p>
+        <input id="chatSearch" type="search" placeholder="Search chat…" class="filter-input">
         <div id="chatLog" class="chat-log"></div>
         <form id="chatForm">
           <input id="chatInput" type="text" placeholder="Message the circle…" required>
@@ -252,12 +316,15 @@
         </form>
 
         <h2>Stories</h2>
-        <p class="hint">Casual text updates to the circle. Text updates for now.</p>
+        <p class="hint">Casual updates to the circle — a few words, a photo, or both.</p>
         <div id="stories"></div>
         <form id="storyForm">
-          <input id="storyInput" type="text" placeholder="Share a quick update…" required>
+          <input id="storyInput" type="text" placeholder="Share a quick update…">
+          <input id="storyPhoto" type="file" accept="image/*">
           <button type="submit">Post Story</button>
         </form>
+        <img id="storyPhotoPreview" class="story-photo-preview" alt="" hidden>
+        <p class="small">Photos are only seen by this circle. Photos up to 5 MB — big photos are shrunk to fit.</p>
         <p id="storyNote" class="small"></p>
       </section>
 
@@ -266,6 +333,14 @@
         <h2>Money log</h2>
         <p class="hint">A simple shared log and even split — no bank accounts, just what the circle records here.</p>
         <div id="moneySummary"></div>
+        <div class="filter-row">
+          <label class="small">Person
+            <select id="moneyPerson"><option value="">Everyone</option></select>
+          </label>
+          <label class="small">Month
+            <select id="moneyMonth"><option value="">All months</option></select>
+          </label>
+        </div>
         <div id="moneyLog"></div>
         <h3>Add an expense</h3>
         <form id="moneyForm">
@@ -305,6 +380,7 @@
   <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-app-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-auth-compat.js"></script>
   <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.0/firebase-storage-compat.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

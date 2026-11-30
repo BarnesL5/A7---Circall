@@ -284,11 +284,79 @@ footer { max-width: 760px; margin: 0 auto; padding: 0 16px 36px; text-align: cen
 .circle-bar-top {
   display: flex;
   justify-content: space-between;
-  align-items: flex-start;
+  align-items: center;
   gap: 12px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+  position: relative;
 }
-.circle-title-row { font-size: 1.15rem; }
+.circle-title-row {
+  font-size: 1.15rem;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.header-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex: 0 0 auto;
+}
+
+/* Bell button in the header (icon only, count badge on top). */
+.icon-btn {
+  background: #fff;
+  color: var(--brand);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  flex: 0 0 auto;
+}
+.icon-btn:hover { background: var(--brand-soft); }
+.icon-btn svg { width: 20px; height: 20px; }
+.icon-btn .badge { position: absolute; top: -5px; right: -5px; }
+
+/* Avatar button that opens the profile menu. */
+.menu-btn {
+  background: transparent;
+  border: none;
+  padding: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+.menu-btn .avatar { width: 40px; height: 40px; }
+.menu-btn:focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+
+/* Profile menu: dropdown on wide screens, bottom sheet on phones. */
+.profile-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 8px);
+  width: 320px;
+  max-width: calc(100vw - 32px);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  box-shadow: 0 8px 24px rgba(43, 36, 48, 0.18);
+  padding: 6px 16px 14px;
+  z-index: 40;
+  text-align: left;
+}
+.menu-section { border-top: 1px solid var(--line); padding: 10px 0; }
+.menu-section:first-child { border-top: none; }
+.menu-section h3 { margin: 2px 0 8px; font-size: 0.95rem; }
+.menu-name-row { margin: 4px 0 2px; font-size: 1.05rem; }
+.menu-profile p { margin: 2px 0; }
+.menu-item { display: block; width: 100%; text-align: left; margin: 4px 0; }
+.menu-invite p { margin: 4px 0; }
 .switcher-label {
   display: flex;
   align-items: center;
@@ -428,5 +496,50 @@ button.danger:hover { background: #fdeceb; }
 @media (max-width: 640px) {
   .summary-grid { grid-template-columns: repeat(2, 1fr); }
   .member-card { flex-direction: row; }
-  .circle-bar-top { flex-direction: column; }
+  .circle-bar-top { flex-direction: row; }
+  /* Profile menu becomes a bottom sheet on phones. */
+  .profile-menu {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    top: auto;
+    width: auto;
+    max-width: none;
+    border-radius: 20px 20px 0 0;
+    padding: 12px 18px 28px;
+    max-height: 82vh;
+    overflow-y: auto;
+    z-index: 50;
+  }
+}
+
+/* ---------- v2 Phase 2: filters, week grid, photos, notifications ---------- */
+.filter-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0 12px; }
+.filter-row input[type="search"] { flex: 1 1 200px; }
+.filter-input { width: 100%; margin-bottom: 10px; }
+.chip-row { display: flex; gap: 6px; flex-wrap: wrap; }
+.chip { background: #fff; color: var(--ink); border: 1px solid var(--line); border-radius: 999px; padding: 6px 12px; font-size: 0.85rem; font-weight: 600; }
+.chip.active { background: var(--brand); color: #fff; border-color: var(--brand); }
+
+.week-grid { display: grid; grid-template-columns: 84px repeat(7, 1fr); gap: 6px; align-items: center; }
+.week-head { font-size: 0.8rem; font-weight: 700; color: var(--muted); text-align: center; }
+.week-cell { border-radius: 10px; padding: 8px 2px; font-size: 0.8rem; font-weight: 700; border: 1px solid var(--line); background: #fff; color: var(--muted); }
+.week-cell.free { background: #e3f0e9; border-color: var(--green); color: #1f5c40; }
+.week-cell.busy { background: #f3eee2; color: #8a7a5c; }
+.week-cell:disabled { opacity: 0.6; cursor: not-allowed; }
+.avail-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: space-between; }
+
+.story-photo { max-width: 100%; border-radius: 12px; margin-top: 6px; display: block; }
+.story-photo-preview { max-width: 100%; border-radius: 12px; margin-top: 8px; display: block; }
+
+.notif-item.unread { border-left: 4px solid var(--brand); }
+.notif-item { margin-bottom: 8px; }
+
+#notifPanel { margin-top: 12px; }
+
+@media (max-width: 640px) {
+  .week-grid { grid-template-columns: 64px repeat(7, 1fr); gap: 4px; }
+  .week-cell { font-size: 0.7rem; padding: 6px 1px; }
+  .week-head { font-size: 0.7rem; }
 }

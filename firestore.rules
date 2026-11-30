@@ -1,6 +1,6 @@
 rules_version = '2';
 
-// Circall — Firestore security rules (v2 Phase 1: members-only)
+// Circall — Firestore security rules (v2 Phase 2: members-only + join requests + Host-only roles)
 // --------------------------------------------------------------
 // What this file is:
 //   The rules for the "circles" and "circleInvites" collections in
@@ -35,16 +35,19 @@ rules_version = '2';
 //   join check if Circall ever holds sensitive information.
 //
 // Role checks in the rules:
-//   Firestore rules cannot easily check a role stored inside an array
-//   of member objects, so the app also enforces roles in its own code
-//   (app.js: can() — Admin/Adult can invite, remove, change roles and
-//   moderate; Members can post and claim; Child/Viewer is view-only
-//   except for two circle settings). The rules enforce the hard
-//   boundaries: membership, self-join only, and Admin-only delete.
+//   Only the Host — the person who made the circle (ownerUid) — can
+//   change who owns the circle or who is an Admin. The app keeps
+//   adminUids in step with the members whose role is Admin, so any
+//   change to adminUids (or ownerUid) is a role change the rules can
+//   see, and only the Host may make it. Other role changes
+//   (Adult/Member/Viewer) live inside the members list, which the
+//   rules cannot compare person by person, so those are enforced in
+//   the app code (app.js: can("roles") — Host only). The same applies
+//   to the finer role limits (e.g. a viewer adding a money entry).
 //   A viewer who edits the page in their own browser still cannot
-//   write, because the rules only allow members to write — but the
-//   fine-grained role limits (e.g. a viewer adding a money entry)
-//   rely on the app code, so they are enforced in the app, not here.
+//   write outside their membership, because the rules only allow
+//   members to write — but the fine-grained role limits rely on the
+//   app code, so they are enforced in the app, not here.
 //
 // How to publish these rules:
 //   Option A — Firebase Console (easiest, no install):
@@ -70,6 +73,18 @@ service cloud.firestore {
         && resource.data.adminUids is list
         && request.auth.uid in resource.data.adminUids;
     }
+    // The Host: the person who made the circle.
+    function isOwner() {
+      return signedIn()
+        && request.auth.uid == resource.data.get("ownerUid", null);
+    }
+    // The update changes who owns the circle or who is an Admin.
+    // (The app keeps adminUids in step with members whose role is
+    // Admin, so a promotion to / from Admin always changes this.)
+    function ownerFieldsChanged() {
+      return request.resource.data.get("ownerUid", null) != resource.data.get("ownerUid", null)
+        || request.resource.data.get("adminUids", []) != resource.data.get("adminUids", []);
+    }
     // The invite code for this circle has not run out yet.
     function inviteLive() {
       return resource.data.inviteExpiresAt is number
@@ -81,6 +96,20 @@ service cloud.firestore {
         && !(request.auth.uid in resource.data.memberUids)
         && request.auth.uid in request.resource.data.memberUids
         && inviteLive();
+    }
+    // A non-member asking to join a circle that asks first: they may
+    // add exactly one join request (and nothing else) while the invite
+    // code is live. The request holds only their name, account id and
+    // photo — the app checks the request is really theirs; the rules
+    // check that only the join-requests list changed, and only by one
+    // entry. An Admin/Adult approves or declines it in the app, which
+    // is a normal member write.
+    function isJoinRequest() {
+      return signedIn()
+        && !(request.auth.uid in resource.data.memberUids)
+        && inviteLive()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(["joinRequests"])
+        && request.resource.data.joinRequests.size() == (resource.data.joinRequests is list ? resource.data.joinRequests.size() : 0) + 1;
     }
 
     // One document per circle, in the "circles" collection.
@@ -96,8 +125,10 @@ service cloud.firestore {
       allow get: if isMember() || (signedIn() && inviteLive());
       // No broad listing: nobody can list all circles.
       allow list: if false;
-      // Write: members, plus the one self-join above.
-      allow update: if isMember() || isSelfJoin();
+      // Write: members, plus the one self-join and the one join request above.
+      // Changing who owns the circle or who is an Admin is Host-only.
+      allow update: if isSelfJoin() || isJoinRequest()
+        || (isMember() && (!ownerFieldsChanged() || isOwner()));
       // Delete: only the people who run the circle.
       allow delete: if isAdmin();
     }

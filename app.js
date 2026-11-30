@@ -1,4 +1,4 @@
-// Circall — webapp v2 Phase 1: Trustworthy foundations
+// Circall — webapp v2 Phase 2: Usable day to day (Phase 1 foundations kept)
 // --------------------------------------------------------
 // - There is NO sample family and NO pre-filled data. The app starts
 //   empty. On first load you create your own circle, then add your
@@ -62,6 +62,7 @@ function mapLegacyRole(r) {
 
 // --- Firestore (shared circles) ---
 let db = null;
+let storage = null;
 let sharedMode = false;
 let circleDocId = null;
 let circleUnsubscribe = null;
@@ -76,6 +77,15 @@ function initFirestore() {
   } catch (e) { db = null; return null; }
 }
 
+// --- Photo storage (photo Stories, Phase 2) ---
+function initStorage() {
+  try {
+    if (typeof firebase === "undefined" || !firebase.storage) return null;
+    storage = firebase.storage();
+    return storage;
+  } catch (e) { storage = null; return null; }
+}
+
 function initAuth() {
   try {
     if (typeof firebase === "undefined" || !firebase.apps || !firebase.apps.length) {
@@ -83,6 +93,7 @@ function initAuth() {
       else return; // SDK did not load (offline / file://) — local profile still works
     }
     initFirestore();
+    initStorage();
     firebase.auth().onAuthStateChanged(function (user) {
       currentUser = user || null;
       updateAuthUI();
@@ -112,27 +123,36 @@ function updateAuthUI() {
   const outBtn = document.getElementById("signOutBtn");
   const status = document.getElementById("authStatus");
   const photo = document.getElementById("profilePhoto");
+  const initEl = document.getElementById("menuAvatarInitials");
+  const menuName = document.getElementById("menuName");
   if (!btn) return;
   if (currentUser) {
     btn.hidden = true;
     if (outBtn) outBtn.hidden = false;
-    if (status) status.textContent = "(signed in with Google as " + (currentUser.email || currentUser.displayName || "") + ")";
+    if (status) status.textContent = "Signed in with Google as " + (currentUser.email || currentUser.displayName || "");
     if (photo) {
       if (currentUser.photoURL) { photo.src = currentUser.photoURL; photo.hidden = false; }
       else photo.hidden = true;
     }
+    if (initEl) {
+      if (currentUser.photoURL) initEl.hidden = true;
+      else { initEl.hidden = false; initEl.textContent = initials(currentUser.displayName || "?"); }
+    }
+    if (menuName) menuName.textContent = myDisplayName() || currentUser.displayName || "";
+    if (pendingInviteCode) {
+      const banner = document.getElementById("inviteBanner");
+      if (banner) { banner.hidden = false; banner.textContent = "You've been invited to join a circle — enter your name below and tap “Join a shared circle”."; }
+    }
     const setupName = document.getElementById("setupYourName");
     if (setupName && !setupName.value && currentUser.displayName) setupName.value = currentUser.displayName;
-    if (!state.you && currentUser.displayName) {
-      state.you = currentUser.displayName;
-      const who = document.getElementById("whoami");
-      if (who) who.textContent = state.you;
-    }
+    if (!state.you && currentUser.displayName) state.you = currentUser.displayName;
   } else {
     btn.hidden = false;
     if (outBtn) outBtn.hidden = true;
-    if (status) status.textContent = "(Not signed in — sign in with Google to share your circle)";
+    if (status) status.textContent = "Not signed in — sign in with Google to share your circle";
     if (photo) photo.hidden = true;
+    if (initEl) { initEl.hidden = false; initEl.textContent = "?"; }
+    if (menuName) menuName.textContent = "Guest";
   }
   updateRoleBadge();
 }
@@ -167,7 +187,11 @@ function emptyState() {
     members: [], // { id, uid?, name, displayName?, photoURL?, role, you?, pending?, sharing }
     memberUids: [],
     adminUids: [],
-    settings: { childCanPostStories: false, childCanSetAvailability: false },
+    settings: { childCanPostStories: false, childCanSetAvailability: false, requireApproval: false },
+    joinRequests: [],
+    activity: [],
+    availPatterns: {},
+    availExceptions: [],
     availability: [],
     helpRequests: [],
     messages: [],
@@ -200,6 +224,36 @@ function forgetCircle(docId) {
   saveMyCircles(loadMyCircles().filter(function (c) { return c.docId !== docId; }));
 }
 
+// --- What's new / mute / summary preferences (kept on this device) ---
+const SEEN_KEY = "circall-webapp-seen-v1";    // { circleKey: timestamp last read }
+const MUTED_KEY = "circall-webapp-muted-v1";  // { circleKey: true }
+const DIGEST_KEY = "circall-webapp-digest-v1"; // "inapp" | "daily" | "weekly" | "off"
+
+function loadMap(key) {
+  try { const p = JSON.parse(localStorage.getItem(key) || "{}"); return p && typeof p === "object" ? p : {}; }
+  catch (e) { return {}; }
+}
+function saveMap(key, map) {
+  try { localStorage.setItem(key, JSON.stringify(map)); } catch (e) { /* ignore */ }
+}
+function circleKey() { return sharedMode && circleDocId ? circleDocId : "local"; }
+function seenAt() { return loadMap(SEEN_KEY)[circleKey()] || 0; }
+function markAllRead() {
+  const m = loadMap(SEEN_KEY); m[circleKey()] = Date.now(); saveMap(SEEN_KEY, m); renderNotifications();
+}
+function isMuted() { return !!loadMap(MUTED_KEY)[circleKey()]; }
+function toggleMute() {
+  const m = loadMap(MUTED_KEY);
+  if (m[circleKey()]) delete m[circleKey()]; else m[circleKey()] = true;
+  saveMap(MUTED_KEY, m); renderNotifications();
+}
+function digestPref() {
+  try { return localStorage.getItem(DIGEST_KEY) || "inapp"; } catch (e) { return "inapp"; }
+}
+function setDigestPref(v) {
+  try { localStorage.setItem(DIGEST_KEY, v); } catch (e) { /* ignore */ }
+}
+
 // --- Shared-circle bookkeeping (which Firestore doc, if any) ---
 function loadSharedMeta() {
   try {
@@ -213,6 +267,36 @@ function saveSharedMeta(meta) {
     if (meta) localStorage.setItem(SHARED_KEY, JSON.stringify(meta));
     else localStorage.removeItem(SHARED_KEY);
   } catch (e) { /* storage unavailable */ }
+}
+
+// Invite link: the hosted app address + ?invite=CODE. Opening it signs
+// you in and lands you on the join screen for that circle.
+function inviteLink() {
+  const code = state.circle && state.circle.inviteCode ? state.circle.inviteCode : "";
+  if (!code) return "";
+  let base = "";
+  try {
+    base = window.location.origin + window.location.pathname;
+    if (!base || base.indexOf("http") !== 0) base = "https://BarnesL5.github.io/A7---Circall/";
+  } catch (e) { base = "https://BarnesL5.github.io/A7---Circall/"; }
+  return base + "?invite=" + code;
+}
+
+let pendingInviteCode = null;
+function handleInviteParam() {
+  let code = null;
+  try { code = new URLSearchParams(window.location.search).get("invite"); } catch (e) { /* ignore */ }
+  if (!code) return;
+  pendingInviteCode = String(code).trim().toUpperCase();
+  const banner = document.getElementById("inviteBanner");
+  const joinCode = document.getElementById("joinCode");
+  if (joinCode) joinCode.value = pendingInviteCode;
+  if (banner) {
+    banner.hidden = false;
+    banner.textContent = currentUser
+      ? "You've been invited to join a circle — enter your name below and tap “Join a shared circle”."
+      : "You've been invited to join a circle — sign in with Google first, then enter your name and join.";
+  }
 }
 
 // Short 6-character invite code. Letters/digits only, skipping
@@ -233,7 +317,13 @@ function inviteExpiryMs() {
 // Returns true if anything changed.
 function migrateState(s) {
   let changed = false;
-  if (!s.settings) { s.settings = { childCanPostStories: false, childCanSetAvailability: false }; changed = true; }
+  if (!s.settings) { s.settings = { childCanPostStories: false, childCanSetAvailability: false, requireApproval: false }; changed = true; }
+  if (s.settings.requireApproval === undefined) { s.settings.requireApproval = false; changed = true; }
+  if (!Array.isArray(s.joinRequests)) { s.joinRequests = []; changed = true; }
+  if (!Array.isArray(s.activity)) { s.activity = []; changed = true; }
+  if (!s.availPatterns || typeof s.availPatterns !== "object") { s.availPatterns = {}; changed = true; }
+  if (!Array.isArray(s.availExceptions)) { s.availExceptions = []; changed = true; }
+  // Old typed availability entries are kept as-is, shown as notes.
   if (!Array.isArray(s.memberUids)) { s.memberUids = []; changed = true; }
   if (!Array.isArray(s.adminUids)) { s.adminUids = []; changed = true; }
   if (s.circle && !s.circle.inviteExpiresAt && s.circle.inviteCode) {
@@ -328,7 +418,11 @@ function toFirestoreDoc(s) {
     members: s.members || [],
     memberUids: s.memberUids || [],
     adminUids: s.adminUids || [],
-    settings: s.settings || { childCanPostStories: false, childCanSetAvailability: false },
+    settings: s.settings || { childCanPostStories: false, childCanSetAvailability: false, requireApproval: false },
+    joinRequests: s.joinRequests || [],
+    activity: (s.activity || []).slice(-60),
+    availPatterns: s.availPatterns || {},
+    availExceptions: s.availExceptions || [],
     availability: s.availability || [],
     helpRequests: s.helpRequests || [],
     messages: s.messages || [],
@@ -356,7 +450,11 @@ function fromFirestoreDoc(docId, data) {
   s.members = Array.isArray(data.members) ? data.members : [];
   s.memberUids = Array.isArray(data.memberUids) ? data.memberUids : [];
   s.adminUids = Array.isArray(data.adminUids) ? data.adminUids : [];
-  s.settings = data.settings || { childCanPostStories: false, childCanSetAvailability: false };
+  s.settings = data.settings || { childCanPostStories: false, childCanSetAvailability: false, requireApproval: false };
+  s.joinRequests = Array.isArray(data.joinRequests) ? data.joinRequests : [];
+  s.activity = Array.isArray(data.activity) ? data.activity : [];
+  s.availPatterns = data.availPatterns || {};
+  s.availExceptions = Array.isArray(data.availExceptions) ? data.availExceptions : [];
   s.availability = Array.isArray(data.availability) ? data.availability : [];
   s.helpRequests = Array.isArray(data.helpRequests) ? data.helpRequests : [];
   s.messages = Array.isArray(data.messages) ? data.messages : [];
@@ -467,11 +565,22 @@ function myRole() {
   if (!sharedMode && state.circle) return "admin";
   return null; // not a member
 }
+// The Host is the person who made the circle (its creator / owner).
+// Only the Host can change other people's roles or permission settings.
+// Everyone can still change their own sharing choices and their own name.
+function isHost() {
+  if (!state.circle) return false;
+  if (currentUser && state.circle.ownerUid) return state.circle.ownerUid === currentUser.uid;
+  // Local circle, not signed in: the creator is the local "you" Admin.
+  if (!sharedMode) { const me = myMember(); return !!(me && me.you && me.role === "admin"); }
+  return false;
+}
 function can(action) {
   const role = myRole();
   if (!role) return false;
   const level = ROLE_LEVEL[role] || 0;
-  if (action === "manage") return level >= 2; // invite, remove, roles, settings, moderate
+  if (action === "roles") return isHost(); // change roles, others' sharing, circle permission settings
+  if (action === "manage") return level >= 2; // invite, approve, remove, moderate, add member
   if (action === "deleteCircle") return role === "admin";
   if (action === "post") return level >= 1; // help, claim, chat, money, goals
   if (action === "story") {
@@ -518,6 +627,21 @@ function esc(s) {
 }
 function money(n) { return "$" + Number(n).toFixed(2); }
 
+// --- Activity log: the "what did I miss?" feed + notifications ---
+// One short entry per thing that happens in the circle. Kept in the
+// circle document (newest 60), so everyone sees the same feed.
+function logActivity(kind, text) {  if (!state.activity) state.activity = [];
+  state.activity.push({
+    id: "a" + Date.now().toString(36) + Math.floor(Math.random() * 1000),
+    kind: kind,
+    text: text,
+    by: myDisplayName(),
+    byUid: currentUser ? currentUser.uid : null,
+    at: Date.now()
+  });
+  if (state.activity.length > 60) state.activity = state.activity.slice(-60);
+}
+
 // --- Setup screen vs app screen ---
 function showScreen() {
   const hasCircle = Boolean(state.circle);
@@ -526,7 +650,8 @@ function showScreen() {
   if (hasCircle) {
     document.getElementById("circleTitle").textContent = state.circle.name;
     document.getElementById("circleKind").textContent = "· " + state.circle.kind + " circle";
-    document.getElementById("whoami").textContent = myDisplayName() || state.you;
+    const menuName = document.getElementById("menuName");
+    if (menuName) menuName.textContent = myDisplayName() || state.you;
     renderAll();
   }
   renderMyCircles();
@@ -577,6 +702,8 @@ function updateModeUI() {
   }
   // "Share this circle" only makes sense when signed in and local-only.
   if (shareBtn) shareBtn.hidden = !(currentUser && state.circle && !isShared);
+  const linkBtn = document.getElementById("copyInviteLinkBtn");
+  if (linkBtn) linkBtn.hidden = !isShared;
   if (hint) {
     hint.textContent = isShared
       ? "Share the invite code (above) with your people. They sign in with Google and join with that code."
@@ -590,29 +717,27 @@ function updateModeUI() {
 
 // --- Circle switcher (my circles list + dropdown) ---
 function renderSwitcher() {
-  const wrap = document.getElementById("switcherWrap");
-  const sel = document.getElementById("circleSwitcher");
   const card = document.getElementById("myCirclesCard");
   const listEl = document.getElementById("myCirclesList");
+  const menuList = document.getElementById("menuCirclesList");
+  const menuSection = document.getElementById("menuCirclesSection");
   const list = loadMyCircles();
-  if (sel) {
-    if (currentUser && list.length > 1) {
-      wrap.hidden = false;
-      sel.innerHTML = list.map(function (c) {
-        return '<option value="' + esc(c.docId) + '"' + (circleDocId === c.docId ? " selected" : "") + '>' + esc(c.name) + '</option>';
-      }).join("");
-    } else wrap.hidden = true;
-  }
+  const pickHtml = list.map(function (c) {
+    return '<button type="button" class="circle-pick" data-open-circle="' + esc(c.docId) + '">' + esc(c.name) + ' <span class="small">· ' + esc(c.kind) + ' circle</span></button>';
+  }).join("");
   if (card && listEl) {
     if (currentUser && list.length) {
       card.hidden = false;
-      listEl.innerHTML = list.map(function (c) {
-        return '<button type="button" class="circle-pick" data-open-circle="' + esc(c.docId) + '">' + esc(c.name) + ' <span class="small">· ' + esc(c.kind) + ' circle</span></button>';
-      }).join("");
+      listEl.innerHTML = pickHtml;
     } else {
       card.hidden = true;
       listEl.innerHTML = "";
     }
+  }
+  // "Change circle" lives in the profile menu, not in the header.
+  if (menuList) {
+    menuList.innerHTML = pickHtml;
+    if (menuSection) menuSection.hidden = !(currentUser && list.length > 1);
   }
 }
 function renderMyCircles() { renderSwitcher(); }
@@ -803,8 +928,25 @@ function joinSharedCircle(code, yourName) {
         saveLocal(state);
         attachSharedCircle(doc.id);
         showScreen();
+        try { history.replaceState(null, "", window.location.pathname); } catch (e) { /* ignore */ }
         if (msg) msg.textContent = "You're already in “" + state.circle.name + "”.";
         return true;
+      }
+      // Ask-to-join is on: send a request instead of joining straight
+      // away. The request holds only your name, account and photo, and
+      // someone who runs the circle approves or declines it in the app.
+      if (data.settings && data.settings.requireApproval) {
+        const requests = Array.isArray(data.joinRequests) ? data.joinRequests : [];
+        if (requests.some(function (r) { return r.uid === currentUser.uid; })) {
+          if (msg) msg.textContent = "Your request to join is already waiting. Someone who runs the circle will approve it.";
+          return false;
+        }
+        const req = { id: "jr-" + Date.now().toString(36) + Math.floor(Math.random() * 1000), uid: currentUser.uid, name: yourName, photoURL: currentUser.photoURL || null, at: Date.now() };
+        return doc.ref.update({ joinRequests: requests.concat([req]) }).then(function () {
+          if (msg) msg.textContent = "Request sent. Someone who runs the circle will approve it — you'll see the circle in “Your circles” once you're in.";
+          try { history.replaceState(null, "", window.location.pathname); } catch (e) { /* ignore */ }
+          return false;
+        });
       }
       // Add yourself as a Member. The sharing rules allow this one
       // self-join (you add your own account, and only yours).
@@ -833,6 +975,9 @@ function joinSharedCircle(code, yourName) {
         saveLocal(state);
         attachSharedCircle(fresh.id);
         showScreen();
+        logActivity("join", yourName + " joined the circle");
+        save(state);
+        try { history.replaceState(null, "", window.location.pathname); } catch (e) { /* ignore */ }
         if (msg) msg.textContent = "Joined “" + state.circle.name + "”.";
         return true;
       });
@@ -842,6 +987,39 @@ function joinSharedCircle(code, yourName) {
     if (msg) msg.textContent = "Sorry, we couldn't join that circle. Check the code and try again.";
     return false;
   });
+}
+
+// --- Join requests (ask-to-join circles) ---
+function approveJoinRequest(reqId) {
+  if (!can("manage")) return deny();
+  const req = (state.joinRequests || []).find(function (r) { return r.id === reqId; });
+  if (!req) return;
+  const newMember = {
+    id: state.nextId++,
+    name: req.name,
+    displayName: req.name,
+    role: "member",
+    you: false,
+    uid: req.uid,
+    photoURL: req.photoURL || null,
+    pending: false,
+    sharing: { location: true, schedule: true, money: true }
+  };
+  state.members.push(newMember);
+  state.joinRequests = state.joinRequests.filter(function (r) { return r.id !== reqId; });
+  rebuildMemberLists();
+  logActivity("join", req.name + " joined the circle");
+  save(state); renderAll();
+  showNotice(req.name + " is now in the circle.");
+}
+function declineJoinRequest(reqId) {
+  if (!can("manage")) return deny();
+  const req = (state.joinRequests || []).find(function (r) { return r.id === reqId; });
+  if (!req) return;
+  state.joinRequests = state.joinRequests.filter(function (r) { return r.id !== reqId; });
+  logActivity("join", "A request to join was declined.");
+  save(state); renderAll();
+  showNotice("Request declined.");
 }
 
 // Move the current local-only circle up to Firestore, then switch
@@ -903,6 +1081,99 @@ function resetInviteCode() {
   });
 }
 
+// --- What's new (notifications), join requests, digest ---
+function unreadCount() {
+  if (isMuted() || !state.activity) return 0;
+  const seen = seenAt();
+  const me = currentUser ? currentUser.uid : null;
+  let n = 0;
+  state.activity.forEach(function (a) {
+    if (a.at <= seen) return;
+    if (me && a.byUid === me) return;
+    if (!me && a.by && a.by === myDisplayName()) return;
+    if (a.kind === "join" && !can("manage")) return;
+    n++;
+  });
+  return n;
+}
+// The label shown next to an activity item. The stored kind stays
+// "help" (old circles keep working); only the words people see change.
+function activityLabel(kind) { return kind === "help" ? "request" : kind; }
+function renderNotifications() {
+  const btn = document.getElementById("notifBtn");
+  const countEl = document.getElementById("notifCount");
+  const list = document.getElementById("notifList");
+  const muteBtn = document.getElementById("muteBtn");
+  if (!btn || !list) return;
+  const n = unreadCount();
+  if (countEl) { countEl.hidden = n === 0; countEl.textContent = n ? String(n) : ""; }
+  if (muteBtn) muteBtn.textContent = isMuted() ? "Unmute this circle" : "Mute this circle";
+  const seen = seenAt();
+  const items = (state.activity || []).slice().reverse().slice(0, 12);
+  let html = "";
+  const pending = state.joinRequests || [];
+  if (can("manage") && pending.length) {
+    html += '<p><strong>' + pending.length + ' person' + (pending.length === 1 ? "" : "s") + ' asking to join</strong></p>' +
+      pending.map(function (r) {
+        return '<div class="card notif-item"><strong>' + esc(r.name) + '</strong> <span class="small">asked to join</span><br>' +
+          '<button type="button" class="small-btn" data-approve-join="' + esc(r.id) + '">Approve</button> ' +
+          '<button type="button" class="small-btn secondary" data-decline-join="' + esc(r.id) + '">Decline</button></div>';
+      }).join("");
+  }
+  html += items.length ? items.map(function (a) {
+    const unread = a.at > seen;
+    const when = new Date(a.at).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    return '<div class="card notif-item' + (unread ? ' unread' : '') + '"><span class="activity-tag">' + esc(activityLabel(a.kind)) + '</span> ' + esc(a.text) + ' <span class="small">· ' + esc(when) + '</span></div>';
+  }).join("") : "<p>Nothing new yet — when your circle posts, claims or shares, it will show up here.</p>";
+  list.innerHTML = html;
+}
+function renderDigest() {
+  const card = document.getElementById("digestCard");
+  if (!card) return;
+  const pref = digestPref();
+  const hours = pref === "weekly" ? 7 * 24 : 24;
+  const cutoff = Date.now() - hours * 60 * 60 * 1000;
+  const items = (state.activity || []).filter(function (a) { return a.at >= cutoff; }).slice().reverse();
+  const label = pref === "weekly" ? "last 7 days" : "last day";
+  let body = "";
+  if (pref === "off") {
+    body = "<p>Summaries are off. Change this any time below.</p>";
+  } else if (!items.length) {
+    body = "<p>Nothing in the " + label + " yet.</p>";
+  } else {
+    body = "<p><strong>" + items.length + " thing" + (items.length === 1 ? "" : "s") + " in the " + label + ".</strong></p>" +
+      items.slice(0, 10).map(function (a) { return "<p>· " + esc(a.text) + "</p>"; }).join("");
+  }
+  card.innerHTML = "<h3>Your summary</h3>" + body +
+    '<p class="small">This summary lives in the app for now — emailed summaries come later.</p>' +
+    '<label class="small">How often do you want a summary? <select id="digestPref">' +
+    [["inapp", "Just in the app"], ["daily", "Daily"], ["weekly", "Weekly"], ["off", "Off"]].map(function (o) {
+      return '<option value="' + o[0] + '"' + (pref === o[0] ? " selected" : "") + '>' + o[1] + '</option>';
+    }).join("") + "</select></label>";
+}
+function renderJoinRequests() {
+  const card = document.getElementById("joinRequestsCard");
+  const list = document.getElementById("joinRequestsList");
+  if (!card || !list) return;
+  const pending = state.joinRequests || [];
+  if (!can("manage") || !pending.length) { card.hidden = true; list.innerHTML = ""; return; }
+  card.hidden = false;
+  list.innerHTML = pending.map(function (r) {
+    const when = new Date(r.at).toLocaleDateString();
+    return '<div class="card">' + avatarHtml({ name: r.name, photoURL: r.photoURL }, 36) +
+      '<div class="member-body"><strong>' + esc(r.name) + '</strong> <span class="small">asked on ' + esc(when) + '</span>' +
+      '<div class="member-controls"><button type="button" class="small-btn" data-approve-join="' + esc(r.id) + '">Approve</button> ' +
+      '<button type="button" class="small-btn secondary" data-decline-join="' + esc(r.id) + '">Decline</button></div></div></div>';
+  }).join("");
+}
+
+// Search / filter state (kept on this device, not shared).
+let helpQuery = "";
+let helpFilter = "all";
+let chatQuery = "";
+let moneyPerson = "";
+let moneyMonth = "";
+
 // --- Render each tab ---
 function renderHome() {
   const title = document.getElementById("homeTitle");
@@ -915,23 +1186,32 @@ function renderHome() {
   const el = document.getElementById("homeSummary");
   if (el) {
     el.innerHTML =
-      '<div class="card summary-card"><p class="summary-num">' + open + '</p><p class="summary-label">Open help parts</p><p class="small">' + state.helpRequests.length + ' request' + (state.helpRequests.length === 1 ? "" : "s") + ' on the board</p></div>' +
+      '<div class="card summary-card"><p class="summary-num">' + open + '</p><p class="summary-label">Open request parts</p><p class="small">' + state.helpRequests.length + ' request' + (state.helpRequests.length === 1 ? "" : "s") + ' on the Request Board</p></div>' +
       '<div class="card summary-card"><p class="summary-num">' + money(total) + '</p><p class="summary-label">Spent so far</p><p class="small">' + money(perPerson) + ' each if split evenly</p></div>' +
       '<div class="card summary-card"><p class="summary-num">' + state.members.length + '</p><p class="summary-label">Members</p><p class="small">' + state.members.filter(function (m) { return !m.pending; }).length + ' joined · ' + state.members.filter(function (m) { return m.pending; }).length + ' not yet joined</p></div>' +
       '<div class="card summary-card"><p class="summary-num">' + state.goals.length + '</p><p class="summary-label">Goals</p><p class="small">' + state.goals.filter(function (g) { return g.current >= g.target; }).length + ' reached</p></div>';
   }
   const act = document.getElementById("homeActivity");
   if (act) {
-    const items = [];
-    state.messages.slice(-3).reverse().forEach(function (m) { items.push({ label: "Chat", text: memberDisplayName({ name: m.who }) + ": " + m.text }); });
-    state.stories.slice(-3).reverse().forEach(function (s) { items.push({ label: "Story", text: memberDisplayName({ name: s.who }) + ": " + s.text }); });
-    state.helpRequests.slice(-3).reverse().forEach(function (r) { items.push({ label: "Help", text: r.title + " — for " + r.who }); });
-    state.checkins.slice(-3).reverse().forEach(function (c) { items.push({ label: "Check-in", text: memberDisplayName({ name: c.who }) + " is at " + c.where }); });
-    state.money.slice(-3).reverse().forEach(function (m) { items.push({ label: "Money", text: m.what + " — " + money(m.amount) + " paid by " + m.paidBy }); });
-    act.innerHTML = items.length
-      ? items.slice(0, 5).map(function (it) { return '<div class="card activity-row"><span class="activity-tag">' + esc(it.label) + '</span><span>' + esc(it.text) + '</span></div>'; }).join("")
-      : "<p>Nothing yet — when your circle posts, claims or shares, it will show up here.</p>";
+    const log = (state.activity || []).slice().reverse();
+    if (log.length) {
+      act.innerHTML = log.slice(0, 8).map(function (a) {
+        return '<div class="card activity-row"><span class="activity-tag">' + esc(activityLabel(a.kind)) + '</span><span>' + esc(a.text) + '</span></div>';
+      }).join("");
+    } else {
+      const items = [];
+      state.messages.slice(-3).reverse().forEach(function (m) { items.push({ label: "Chat", text: memberDisplayName({ name: m.who }) + ": " + m.text }); });
+      state.stories.slice(-3).reverse().forEach(function (s) { items.push({ label: "Story", text: memberDisplayName({ name: s.who }) + ": " + s.text }); });
+      state.helpRequests.slice(-3).reverse().forEach(function (r) { items.push({ label: "Request", text: r.title + " — for " + r.who }); });
+      state.checkins.slice(-3).reverse().forEach(function (c) { items.push({ label: "Check-in", text: memberDisplayName({ name: c.who }) + " is at " + c.where }); });
+      state.money.slice(-3).reverse().forEach(function (m) { items.push({ label: "Money", text: m.what + " — " + money(m.amount) + " paid by " + m.paidBy }); });
+      act.innerHTML = items.length
+        ? items.slice(0, 5).map(function (it) { return '<div class="card activity-row"><span class="activity-tag">' + esc(it.label) + '</span><span>' + esc(it.text) + '</span></div>'; }).join("")
+        : "<p>Nothing yet — when your circle posts, claims or shares, it will show up here.</p>";
+    }
   }
+  renderDigest();
+  renderNotifications();
 }
 
 function renderMembers() {
@@ -939,10 +1219,11 @@ function renderMembers() {
   const kind = state.circle ? state.circle.kind : "Family";
   el.innerHTML = state.members.length ? state.members.map(function (m) {
     const canManage = can("manage");
+    const host = can("roles");
     const isSelf = myMember() && myMember().id === m.id;
     const isLastAdmin = m.role === "admin" && state.members.filter(function (x) { return x.role === "admin" && !x.pending; }).length === 1;
     let controls = "";
-    if (canManage && !isSelf) {
+    if (host && !isSelf) {
       controls += '<label class="small">Role <select data-role-change="' + m.id + '">' +
         ["admin", "adult", "member", "viewer"].map(function (r) {
           return '<option value="' + r + '"' + (m.role === r ? " selected" : "") + '>' + esc(roleLabel(r, kind)) + '</option>';
@@ -954,13 +1235,15 @@ function renderMembers() {
       '<div class="member-body"><h3>' + esc(memberDisplayName(m)) + (isSelf ? " (you)" : "") +
       ' <span class="role-badge">' + esc(roleLabel(m.role || "member", kind)) + '</span>' + (m.pending ? ' <span class="pending-badge">Not yet joined</span>' : "") + '</h3>' +
       pendingNote +
-      '<div class="toggles">' +
+      // Sharing toggles: your own row, plus other people's rows only
+      // if you're the Host. Everyone else sees names and roles only.
+      ((isSelf || host) ? '<div class="toggles">' +
       ["location", "schedule", "money"].map(function (key) {
         return '<label><input type="checkbox" data-member="' + m.id +
           '" data-share="' + key + '"' + (m.sharing[key] ? " checked" : "") +
           '> Share ' + key + '</label>';
       }).join("") +
-      '</div>' + (controls ? '<div class="member-controls">' + controls + '</div>' : "") +
+      '</div>' : "") + (controls ? '<div class="member-controls">' + controls + '</div>' : "") +
       '</div></div>';
   }).join("") : "<p>No members yet — add your first member below.</p>";
 
@@ -969,14 +1252,16 @@ function renderMembers() {
   if (pf && myMember()) pf.value = memberDisplayName(myMember());
   const settings = document.getElementById("circleSettings");
   if (settings) {
-    settings.hidden = !can("manage");
+    settings.hidden = !can("roles");
     const s1 = document.getElementById("settingStories");
     const s2 = document.getElementById("settingAvailability");
     if (s1) s1.checked = !!(state.settings && state.settings.childCanPostStories);
     if (s2) s2.checked = !!(state.settings && state.settings.childCanSetAvailability);
+    const s3 = document.getElementById("settingApproval");
+    if (s3) s3.checked = !!(state.settings && state.settings.requireApproval);
     const tw = document.getElementById("transferWrap");
     if (tw) {
-      tw.hidden = myRole() !== "admin";
+      tw.hidden = !can("roles");
       const sel = document.getElementById("transferSelect");
       if (sel) {
         const candidates = state.members.filter(function (m) { return m.role === "adult" && !m.pending && m.uid; });
@@ -1001,12 +1286,88 @@ function renderMembers() {
   }
 }
 
+// --- Calendar-style availability (Phase 2) ---
+// Usual week: each person sets Free / Busy / not set for Morning /
+// Afternoon / Evening, Mon–Sun. One-off changes are exceptions on a
+// date. Old typed entries are kept as notes, never deleted.
+const AVAIL_DAYS = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+const AVAIL_SLOTS = ["Morning", "Afternoon", "Evening"];
+function availKeyFor(m) {
+  if (m && m.uid) return m.uid;
+  return "local:" + (m ? memberDisplayName(m) : "you");
+}
+function myAvailKey() {
+  if (currentUser) return currentUser.uid;
+  return "local:" + (myDisplayName() || state.you || "you");
+}
+function patternFor(key) {
+  if (!state.availPatterns) state.availPatterns = {};
+  if (!state.availPatterns[key]) state.availPatterns[key] = {};
+  return state.availPatterns[key];
+}
+function cycleAvailStatus(v) { return v === "" ? "free" : v === "free" ? "busy" : ""; }
+function bestSlots() {
+  // Slots where at least two members are usually free, best first.
+  const out = [];
+  AVAIL_DAYS.forEach(function (day) {
+    AVAIL_SLOTS.forEach(function (slot) {
+      const free = state.members.filter(function (m) {
+        if (m.pending) return false;
+        const p = (state.availPatterns || {})[availKeyFor(m)];
+        return p && p[day] && p[day][slot] === "free";
+      }).map(function (m) { return memberDisplayName(m); });
+      if (free.length >= 2) out.push({ day: day, slot: slot, free: free });
+    });
+  });
+  out.sort(function (a, b) { return b.free.length - a.free.length; });
+  return out;
+}
 function renderAvailability() {
-  const el = document.getElementById("availability");
-  el.innerHTML = state.availability.length ? state.availability.map(function (a) {
-    return '<div class="card"><strong>' + esc(a.who) + '</strong> — ' + esc(a.when) +
-      '<br>' + esc(a.note || "") + '</div>';
-  }).join("") : "<p>Nothing shared yet — add when you're free below.</p>";
+  const allowed = can("availability");
+  const grid = document.getElementById("availPattern");
+  if (grid) {
+    const mine = patternFor(myAvailKey());
+    let html = '<div class="week-grid"><div class="week-head"></div>' +
+      AVAIL_DAYS.map(function (d) { return '<div class="week-head">' + d + '</div>'; }).join("");
+    AVAIL_SLOTS.forEach(function (slot) {
+      html += '<div class="week-head">' + slot + '</div>';
+      AVAIL_DAYS.forEach(function (day) {
+        const v = (mine[day] && mine[day][slot]) || "";
+        html += '<button type="button" class="week-cell ' + (v || "unset") + '" data-avail-cell="' + day + '|' + slot + '"' + (allowed ? "" : " disabled") + '>' + (v === "free" ? "Free" : v === "busy" ? "Busy" : "–") + '</button>';
+      });
+    });
+    html += '</div><p class="small">Tap a box to change it: not set → Free → Busy.</p>';
+    grid.innerHTML = html;
+  }
+  const ov = document.getElementById("availOverview");
+  if (ov) {
+    let html = "";
+    AVAIL_DAYS.forEach(function (day) {
+      AVAIL_SLOTS.forEach(function (slot) {
+        const free = state.members.filter(function (m) {
+          if (m.pending) return false;
+          const p = (state.availPatterns || {})[availKeyFor(m)];
+          return p && p[day] && p[day][slot] === "free";
+        }).map(function (m) { return memberDisplayName(m); });
+        if (free.length) html += '<div class="card avail-row"><span><strong>' + day + ' ' + slot + '</strong> — ' + esc(free.join(", ")) + ' free</span></div>';
+      });
+    });
+    ov.innerHTML = html || "<p>No usual times set yet — set your week above and they'll show up here.</p>";
+  }
+  const ex = document.getElementById("availExceptions");
+  if (ex) {
+    const list = state.availExceptions || [];
+    ex.innerHTML = list.length ? list.map(function (e) {
+      return '<div class="card avail-row"><span><strong>' + esc(e.date) + ' ' + esc(e.slot) + '</strong> — ' + esc(e.who) + ' is ' + esc(e.status) + (e.note ? ' · ' + esc(e.note) : '') + '</span>' +
+        ' <button type="button" class="small-btn secondary" data-remove-exception="' + e.id + '">Remove</button></div>';
+    }).join("") : "<p>No one-off changes.</p>";
+  }
+  const leg = document.getElementById("availLegacy");
+  if (leg) {
+    leg.innerHTML = state.availability.length ? state.availability.map(function (a) {
+      return '<div class="card"><strong>' + esc(a.who) + '</strong> — ' + esc(a.when) + '<br>' + esc(a.note || "") + '</div>';
+    }).join("") : "<p>No older notes.</p>";
+  }
 }
 
 function unclaimedCount() {
@@ -1021,10 +1382,31 @@ function renderHelp() {
   const badge = document.getElementById("helpBadge");
   const n = unclaimedCount();
   badge.textContent = n ? String(n) : "";
+  // Suggested time: slots where at least two members are usually free.
+  const whenSel = document.getElementById("helpWhen");
+  if (whenSel) {
+    const current = whenSel.value;
+    whenSel.innerHTML = '<option value="">No time yet</option>' + bestSlots().slice(0, 5).map(function (s) {
+      const v = s.day + " " + s.slot;
+      return '<option value="' + esc(v) + '">' + esc(v) + ' — ' + s.free.length + ' free</option>';
+    }).join("");
+    if (current) whenSel.value = current;
+  }
+  const q = helpQuery.trim().toLowerCase();
+  const list = state.helpRequests.filter(function (r) {
+    if (q) {
+      const hay = (r.title + " " + r.who + " " + r.parts.map(function (p) { return p.label; }).join(" ")).toLowerCase();
+      if (hay.indexOf(q) < 0) return false;
+    }
+    if (helpFilter === "open") return r.parts.some(function (p) { return !p.claimedBy && !p.done; });
+    if (helpFilter === "claimed") return r.parts.some(function (p) { return p.claimedBy && !p.done; });
+    if (helpFilter === "done") return r.parts.length && r.parts.every(function (p) { return p.done; });
+    return true;
+  });
   const el = document.getElementById("helpBoard");
-  el.innerHTML = state.helpRequests.length ? state.helpRequests.map(function (r) {
+  el.innerHTML = list.length ? list.map(function (r) {
     return '<div class="card"><h3>' + esc(r.title) + '</h3>' +
-      '<p class="small">For: ' + esc(r.who) + '</p>' +
+      '<p class="small">For: ' + esc(r.who) + (r.when ? ' · Good time: ' + esc(r.when) : '') + '</p>' +
       r.parts.map(function (p) {
         const status = p.done ? "Done ✓" : (p.claimedBy ? "Claimed by " + esc(p.claimedBy) : "Unclaimed");
         let btns = "";
@@ -1037,17 +1419,22 @@ function renderHelp() {
         return '<div class="part' + (p.done ? " done" : "") + '"><span>' + esc(p.label) +
           ' — ' + status + '</span><span>' + btns + '</span></div>';
       }).join("") + '</div>';
-  }).join("") : "<p>No help requests yet — post the first one below.</p>";
+  }).join("") : (state.helpRequests.length ? "<p>Nothing matches that search.</p>" : "<p>No requests yet — post the first one below.</p>");
 }
 
 function renderChat() {
   const canMod = can("manage");
-  document.getElementById("chatLog").innerHTML = state.messages.length
-    ? state.messages.map(function (m, i) {
+  const q = chatQuery.trim().toLowerCase();
+  const shown = state.messages.map(function (m, i) { return { m: m, i: i }; }).filter(function (x) {
+    return !q || (x.m.who + " " + x.m.text).toLowerCase().indexOf(q) >= 0;
+  });
+  document.getElementById("chatLog").innerHTML = shown.length
+    ? shown.map(function (x) {
+        const m = x.m, i = x.i;
         return "<p><strong>" + esc(m.who) + ":</strong> " + esc(m.text) +
           (canMod ? ' <button type="button" class="small-btn secondary" data-delete-msg="' + i + '">Remove</button>' : "") + "</p>";
       }).join("")
-    : "<p>No messages yet — say hello to your circle.</p>";
+    : (state.messages.length ? "<p>Nothing matches that search.</p>" : "<p>No messages yet — say hello to your circle.</p>");
 }
 
 function renderCheckins() {
@@ -1060,24 +1447,53 @@ function renderCheckins() {
     : "<p>No check-ins yet — let the circle know where you are.</p>";
   document.getElementById("stories").innerHTML = state.stories.length
     ? state.stories.map(function (s, i) {
-        return '<div class="card"><strong>' + esc(s.who) + '</strong><p>' + esc(s.text) + '</p>' +
+        return '<div class="card"><strong>' + esc(s.who) + '</strong>' +
+          (s.photoURL ? '<p><img class="story-photo" src="' + esc(s.photoURL) + '" alt="Photo shared with the circle"></p>' : "") +
+          (s.text ? '<p>' + esc(s.text) + '</p>' : "") +
           (canMod ? '<p><button type="button" class="small-btn secondary" data-delete-story="' + i + '">Remove</button></p>' : "") + '</div>';
       }).join("")
     : "<p>No Stories yet — share a quick update below.</p>";
 }
 
+function moneyMonthOf(m) {
+  if (!m.at) return "";
+  const d = new Date(m.at);
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
+}
 function renderMoney() {
   const total = state.money.reduce(function (sum, m) { return sum + Number(m.amount); }, 0);
   const perPerson = state.members.length ? total / state.members.length : 0;
   document.getElementById("moneySummary").innerHTML =
     '<div class="card"><strong>Total spent: ' + money(total) + '</strong><br>' +
     'Even split (' + state.members.length + ' people): ' + money(perPerson) + ' each</div>';
-  document.getElementById("moneyLog").innerHTML = state.money.length
-    ? state.money.map(function (m) {
+  const personSel = document.getElementById("moneyPerson");
+  if (personSel) {
+    const people = [];
+    state.money.forEach(function (m) { if (m.paidBy && people.indexOf(m.paidBy) < 0) people.push(m.paidBy); });
+    const curP = personSel.value;
+    personSel.innerHTML = '<option value="">Everyone</option>' + people.map(function (p) { return '<option value="' + esc(p) + '">' + esc(p) + '</option>'; }).join("");
+    if (curP) personSel.value = curP;
+  }
+  const monthSel = document.getElementById("moneyMonth");
+  if (monthSel) {
+    const months = [];
+    state.money.forEach(function (m) { const mo = moneyMonthOf(m); if (mo && months.indexOf(mo) < 0) months.push(mo); });
+    months.sort().reverse();
+    const curM = monthSel.value;
+    monthSel.innerHTML = '<option value="">All months</option>' + months.map(function (mo) { return '<option value="' + mo + '">' + mo + '</option>'; }).join("");
+    if (curM) monthSel.value = curM;
+  }
+  const shown = state.money.filter(function (m) {
+    if (moneyPerson && m.paidBy !== moneyPerson) return false;
+    if (moneyMonth && moneyMonthOf(m) !== moneyMonth) return false;
+    return true;
+  });
+  document.getElementById("moneyLog").innerHTML = shown.length
+    ? shown.map(function (m) {
         return '<div class="card">' + esc(m.what) + ' — <strong>' + money(m.amount) +
           '</strong> <span class="small">paid by ' + esc(m.paidBy) + '</span></div>';
       }).join("")
-    : "<p>No expenses yet — add the first one below.</p>";
+    : (state.money.length ? "<p>Nothing matches those filters.</p>" : "<p>No expenses yet — add the first one below.</p>");
 }
 
 function renderGoals() {
@@ -1108,7 +1524,7 @@ function applyPermissions() {
   gate("chatForm", "chatNote", can("post"));
   gate("moneyForm", "moneyNote", can("post"));
   gate("goalForm", "goalNote", can("post"));
-  gate("availForm", "availPermNote", can("availability"), can("availability") ? "" : "Your role in this circle can't set availability. Ask someone who runs the circle if you need it changed.");
+  gate("availExceptionForm", "availPermNote", can("availability"), can("availability") ? "" : "Your role in this circle can't set availability. Ask someone who runs the circle if you need it changed.");
   gate("storyForm", "storyNote", can("story"), can("story") ? "" : "Your role in this circle can't post Stories. Ask someone who runs the circle if you need it changed.");
   gate("checkinForm", null, can("post"));
 }
@@ -1116,6 +1532,7 @@ function applyPermissions() {
 function renderAll() {
   renderHome();
   renderMembers();
+  renderJoinRequests();
   renderAvailability();
   renderHelp();
   renderChat();
@@ -1139,15 +1556,42 @@ document.querySelectorAll(".tabs button").forEach(function (btn) {
 document.addEventListener("click", function (e) {
   const t = e.target;
 
+  if (t.matches("[data-approve-join]")) { approveJoinRequest(t.dataset.approveJoin); return; }
+  if (t.matches("[data-decline-join]")) { declineJoinRequest(t.dataset.declineJoin); return; }
+  if (t.matches("[data-help-filter]")) {
+    helpFilter = t.dataset.helpFilter;
+    document.querySelectorAll("[data-help-filter]").forEach(function (b) { b.classList.toggle("active", b === t); });
+    renderHelp();
+    return;
+  }
+  if (t.matches("[data-avail-cell]")) {
+    if (!can("availability")) return deny();
+    const parts = t.dataset.availCell.split("|");
+    const p = patternFor(myAvailKey());
+    if (!p[parts[0]]) p[parts[0]] = {};
+    p[parts[0]][parts[1]] = cycleAvailStatus(p[parts[0]][parts[1]] || "");
+    save(state); renderAvailability(); renderHelp();
+    return;
+  }
+  if (t.matches("[data-remove-exception]")) {
+    const ex = (state.availExceptions || []).find(function (x) { return x.id === Number(t.dataset.removeException); });
+    if (!ex) return;
+    const me = myMember();
+    if (!(can("manage") || (me && ex.uid === me.uid))) return deny();
+    state.availExceptions = state.availExceptions.filter(function (x) { return x.id !== Number(t.dataset.removeException); });
+    save(state); renderAvailability();
+    return;
+  }
+
   if (t.matches("[data-open-circle]")) {
     openCircle(t.dataset.openCircle);
     return;
   }
-  // Sharing toggle: your own, or anyone's if you run the circle.
+  // Sharing toggle: your own, or anyone's if you're the Host.
   if (t.matches("[data-share]")) {
     const m = state.members.find(function (x) { return x.id === Number(t.dataset.member); });
     const me = myMember();
-    if (m && (me && (m.id === me.id || can("manage")))) {
+    if (m && (me && (m.id === me.id || can("roles")))) {
       m.sharing[t.dataset.share] = t.checked;
       save(state);
     } else {
@@ -1169,6 +1613,7 @@ document.addEventListener("click", function (e) {
     if (!confirm("Remove " + memberDisplayName(m) + " from this circle? They'll lose access straight away. Their past messages, claims and money entries stay with their name.")) return;
     state.members = state.members.filter(function (x) { return x.id !== m.id; });
     rebuildMemberLists();
+    logActivity("member", memberDisplayName(m) + " was removed from the circle");
     save(state);
     renderAll();
     updateModeUI();
@@ -1183,6 +1628,8 @@ document.addEventListener("click", function (e) {
   }
   if (t.matches("[data-delete-story]")) {
     if (!can("manage")) return deny();
+    const st = state.stories[Number(t.dataset.deleteStory)];
+    if (st && st.photoPath && storage) { try { storage.ref(st.photoPath).delete().catch(function () { /* already gone */ }); } catch (e) { /* ignore */ } }
     state.stories.splice(Number(t.dataset.deleteStory), 1);
     save(state); renderCheckins(); renderHome();
     return;
@@ -1198,17 +1645,17 @@ document.addEventListener("click", function (e) {
   if (t.matches("[data-claim]")) {
     if (!can("post")) return deny();
     const p = findPart(t.dataset.claim);
-    if (p) { p.claimedBy = myDisplayName(); save(state); renderHelp(); renderHome(); }
+    if (p) { p.claimedBy = myDisplayName(); logActivity("help", myDisplayName() + " claimed a part of a request"); save(state); renderHelp(); renderHome(); }
   }
   if (t.matches("[data-release]")) {
     if (!can("post")) return deny();
     const p = findPart(t.dataset.release);
-    if (p) { p.claimedBy = null; save(state); renderHelp(); renderHome(); }
+    if (p) { p.claimedBy = null; logActivity("help", myDisplayName() + " gave back a part of a request"); save(state); renderHelp(); renderHome(); }
   }
   if (t.matches("[data-done]")) {
     if (!can("post")) return deny();
     const p = findPart(t.dataset.done);
-    if (p) { p.done = true; save(state); renderHelp(); renderHome(); }
+    if (p) { p.done = true; logActivity("help", myDisplayName() + " finished a part of a request"); save(state); renderHelp(); renderHome(); }
   }
   if (t.matches("[data-goal-plus]")) {
     if (!can("post")) return deny();
@@ -1221,14 +1668,10 @@ document.addEventListener("click", function (e) {
 document.addEventListener("change", function (e) {
   const t = e.target;
   if (t.matches("[data-role-change]")) {
-    if (!can("manage")) { renderMembers(); return deny(); }
+    if (!can("roles")) { renderMembers(); return deny("Only the person who runs this circle (the Host) can change roles."); }
     const m = state.members.find(function (x) { return x.id === Number(t.dataset.roleChange); });
     if (!m) return;
     const newRole = t.value;
-    if (newRole === "admin" && myRole() !== "admin") {
-      renderMembers();
-      return deny("Only the person who runs this circle can make someone else an Admin.");
-    }
     if (m.role === "admin" && newRole !== "admin" &&
         state.members.filter(function (x) { return x.role === "admin" && !x.pending; }).length <= 1) {
       renderMembers();
@@ -1240,16 +1683,24 @@ document.addEventListener("change", function (e) {
     renderAll();
     return;
   }
-  if (t.id === "settingStories" || t.id === "settingAvailability") {
-    if (!can("manage")) { renderMembers(); return deny(); }
+  if (t.id === "settingStories" || t.id === "settingAvailability" || t.id === "settingApproval") {
+    if (!can("roles")) { renderMembers(); return deny("Only the person who runs this circle (the Host) can change these settings."); }
     state.settings.childCanPostStories = document.getElementById("settingStories").checked;
     state.settings.childCanSetAvailability = document.getElementById("settingAvailability").checked;
+    state.settings.requireApproval = document.getElementById("settingApproval").checked;
     save(state);
     applyPermissions();
     return;
   }
-  if (t.id === "circleSwitcher") {
-    openCircle(t.value);
+  if (t.id === "digestPref") { setDigestPref(t.value); renderDigest(); return; }
+  if (t.id === "storyPhoto") {
+    const prev = document.getElementById("storyPhotoPreview");
+    const file = t.files && t.files[0];
+    if (prev) {
+      if (file) { prev.src = URL.createObjectURL(file); prev.hidden = false; }
+      else { prev.hidden = true; prev.src = ""; }
+    }
+    return;
   }
 });
 
@@ -1270,8 +1721,8 @@ onSubmit("profileForm", function () {
   if (!name) return;
   if (me) { me.displayName = name; me.name = name; }
   state.you = name;
-  const who = document.getElementById("whoami");
-  if (who) who.textContent = name;
+  const menuName = document.getElementById("menuName");
+  if (menuName) menuName.textContent = name;
 });
 
 onSubmit("inviteForm", function () {
@@ -1289,13 +1740,16 @@ onSubmit("inviteForm", function () {
   });
 });
 
-onSubmit("availForm", function () {
+onSubmit("availExceptionForm", function () {
   if (!can("availability")) return deny();
-  state.availability.push({
+  state.availExceptions.push({
     id: state.nextId++,
-    who: document.getElementById("availWho").value.trim(),
-    when: document.getElementById("availWhen").value.trim(),
-    note: document.getElementById("availNote").value.trim()
+    uid: currentUser ? currentUser.uid : null,
+    who: myDisplayName(),
+    date: document.getElementById("availExDate").value,
+    slot: document.getElementById("availExSlot").value,
+    status: document.getElementById("availExStatus").value,
+    note: document.getElementById("availExNote").value.trim()
   });
 });
 
@@ -1303,67 +1757,147 @@ onSubmit("helpForm", function () {
   if (!can("post")) return deny();
   const parts = document.getElementById("helpParts").value
     .split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+  const title = document.getElementById("helpTitle").value.trim();
+  const whenSel = document.getElementById("helpWhen");
   state.helpRequests.push({
     id: state.nextId++,
-    title: document.getElementById("helpTitle").value.trim(),
+    title: title,
     who: document.getElementById("helpWho").value.trim(),
+    when: whenSel ? whenSel.value : "",
     parts: parts.map(function (label) {
       return { id: state.nextId++, label: label, claimedBy: null, done: false };
     })
   });
+  logActivity("help", "New request: " + title);
 });
 
 onSubmit("chatForm", function () {
   if (!can("post")) return deny();
+  const text = document.getElementById("chatInput").value.trim();
   state.messages.push({
     id: state.nextId++,
     who: myDisplayName(),
-    text: document.getElementById("chatInput").value.trim()
+    text: text
   });
+  logActivity("chat", myDisplayName() + ": " + text);
 });
 
 onSubmit("checkinForm", function () {
   if (!can("post")) return deny();
+  const where = document.getElementById("checkinWhere").value.trim();
   state.checkins.push({
     id: state.nextId++,
     who: myDisplayName(),
-    where: document.getElementById("checkinWhere").value.trim(),
+    where: where,
     when: "Just now"
   });
+  logActivity("checkin", myDisplayName() + " is at " + where);
 });
 
-onSubmit("storyForm", function () {
+// Shrink a photo in the browser before uploading it (max side 1200px,
+// JPEG). Returns a Blob, or null if the photo couldn't be read.
+function resizeImage(file, maxDim, quality, cb) {
+  try {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = function () {
+      const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+      URL.revokeObjectURL(url);
+      if (canvas.toBlob) canvas.toBlob(function (b) { cb(b); }, "image/jpeg", quality);
+      else cb(null);
+    };
+    img.onerror = function () { URL.revokeObjectURL(url); cb(null); };
+    img.src = url;
+  } catch (e) { cb(null); }
+}
+
+// Stories: text, with an optional photo. Photos are shrunk in the
+// browser, then stored with the circle (shared) or kept on this device
+// (local-only). Video is not part of this version.
+document.getElementById("storyForm").addEventListener("submit", function (e) {
+  e.preventDefault();
   if (!can("story")) return deny();
-  // Stories are text updates in this version. No photo/video upload yet.
-  state.stories.push({
-    id: state.nextId++,
-    who: myDisplayName(),
-    text: document.getElementById("storyInput").value.trim()
+  const text = document.getElementById("storyInput").value.trim();
+  const fileInput = document.getElementById("storyPhoto");
+  const file = fileInput && fileInput.files ? fileInput.files[0] : null;
+  if (!text && !file) return;
+  const story = { id: state.nextId++, who: myDisplayName(), text: text, photoURL: null, photoPath: null, at: Date.now() };
+  function finish() {
+    state.stories.push(story);
+    logActivity("story", story.photoURL ? myDisplayName() + " shared a photo" : myDisplayName() + ": " + text);
+    save(state);
+    renderAll();
+    e.target.reset();
+    const prev = document.getElementById("storyPhotoPreview");
+    if (prev) { prev.hidden = true; prev.src = ""; }
+  }
+  if (!file) return finish();
+  if (file.size > 5 * 1024 * 1024) { showNotice("That photo is bigger than 5 MB. Please pick a smaller one."); return; }
+  if (file.type && file.type.indexOf("image/") !== 0) { showNotice("Please pick a photo file."); return; }
+  resizeImage(file, 1200, 0.8, function (blob) {
+    if (!blob) { showNotice("That photo couldn't be added, so your update was posted as text."); return finish(); }
+    if (sharedMode && storage && circleDocId) {
+      const path = "circles/" + circleDocId + "/stories/" + story.id + ".jpg";
+      storage.ref(path).put(blob).then(function () {
+        return storage.ref(path).getDownloadURL();
+      }).then(function (url) {
+        story.photoURL = url;
+        story.photoPath = path;
+        finish();
+      }).catch(function (err) {
+        console.error("Photo upload failed:", err);
+        showNotice("The photo couldn't be added, so your update was posted as text.");
+        finish();
+      });
+    } else {
+      const reader = new FileReader();
+      reader.onload = function () {
+        if (String(reader.result).length > 500000) {
+          showNotice("That photo is too big to keep on this device, so your update was posted as text.");
+        } else {
+          story.photoURL = String(reader.result);
+        }
+        finish();
+      };
+      reader.onerror = function () { finish(); };
+      reader.readAsDataURL(blob);
+    }
   });
 });
 
 onSubmit("moneyForm", function () {
   if (!can("post")) return deny();
+  const what = document.getElementById("moneyWhat").value.trim();
+  const amount = parseFloat(document.getElementById("moneyAmount").value) || 0;
+  const paidBy = document.getElementById("moneyWho").value.trim();
   state.money.push({
     id: state.nextId++,
-    what: document.getElementById("moneyWhat").value.trim(),
-    amount: parseFloat(document.getElementById("moneyAmount").value) || 0,
-    paidBy: document.getElementById("moneyWho").value.trim()
+    what: what,
+    amount: amount,
+    paidBy: paidBy,
+    at: Date.now()
   });
+  logActivity("money", what + " — " + money(amount) + " paid by " + paidBy);
 });
 
 onSubmit("goalForm", function () {
   if (!can("post")) return deny();
+  const title = document.getElementById("goalTitle").value.trim();
   state.goals.push({
     id: state.nextId++,
-    title: document.getElementById("goalTitle").value.trim(),
+    title: title,
     current: 0,
     target: parseInt(document.getElementById("goalTarget").value, 10) || 1
   });
+  logActivity("goal", "New goal: " + title);
 });
 
 onSubmit("transferForm", function () {
-  if (myRole() !== "admin") return deny("Only the person who runs this circle can pass it on.");
+  if (!isHost()) return deny("Only the person who runs this circle can pass it on.");
   const newAdminUid = document.getElementById("transferSelect").value;
   if (!newAdminUid) { showNotice("Pick an Adult or Leader to pass the circle to first."); return; }
   const me = myMember();
@@ -1371,6 +1905,7 @@ onSubmit("transferForm", function () {
   if (!next) return;
   next.role = "admin";
   if (me) me.role = "adult";
+  logActivity("member", "The circle is now run by " + memberDisplayName(next));
   state.circle.ownerUid = newAdminUid;
   state.circle.ownerName = memberDisplayName(next);
   rebuildMemberLists();
@@ -1403,7 +1938,7 @@ function leaveCircle() {
 function deleteSharedCircle() {
   if (myRole() !== "admin") return deny("Only the person who runs this circle can delete it.");
   if (!sharedMode || !db || !circleDocId) return;
-  if (!confirm("Delete “" + state.circle.name + "” for everyone? This removes the circle, its chat, help board, Stories, money and goals for all members. This can't be undone.")) return;
+  if (!confirm("Delete “" + state.circle.name + "” for everyone? This removes the circle, its chat, Request Board, Stories, money and goals for all members. This can't be undone.")) return;
   if (!confirm("Are you sure? Everyone in the circle will lose access.")) return;
   const docId = circleDocId;
   const code = state.circle.inviteCode;
@@ -1451,11 +1986,64 @@ document.getElementById("shareLocalBtn").addEventListener("click", shareLocalCir
 document.getElementById("copyInviteBtn").addEventListener("click", function () {
   const code = state.circle && state.circle.inviteCode ? state.circle.inviteCode : "";
   if (!code) return;
-  function done() { document.getElementById("copyInviteBtn").textContent = "Copied!"; setTimeout(function () { document.getElementById("copyInviteBtn").textContent = "Copy invite code"; }, 1500); }
+  function done() { document.getElementById("copyInviteBtn").textContent = "Copied!"; setTimeout(function () { document.getElementById("copyInviteBtn").textContent = "Copy code"; }, 1500); }
   if (navigator.clipboard && navigator.clipboard.writeText) {
     navigator.clipboard.writeText(code).then(done, function () { prompt("Copy this invite code:", code); });
   } else {
     prompt("Copy this invite code:", code);
+  }
+});
+
+document.getElementById("copyInviteLinkBtn").addEventListener("click", function () {
+  const link = inviteLink();
+  if (!link) return;
+  function done() { document.getElementById("copyInviteLinkBtn").textContent = "Copied!"; setTimeout(function () { document.getElementById("copyInviteLinkBtn").textContent = "Copy link"; }, 1500); }
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(link).then(done, function () { prompt("Copy this invite link:", link); });
+  } else {
+    prompt("Copy this invite link:", link);
+  }
+});
+document.getElementById("notifBtn").addEventListener("click", function () {
+  const panel = document.getElementById("notifPanel");
+  if (!panel) return;
+  panel.hidden = !panel.hidden;
+  if (!panel.hidden) renderNotifications();
+});
+document.getElementById("markReadBtn").addEventListener("click", markAllRead);
+document.getElementById("muteBtn").addEventListener("click", toggleMute);
+document.getElementById("helpSearch").addEventListener("input", function (e) { helpQuery = e.target.value; renderHelp(); });
+document.getElementById("chatSearch").addEventListener("input", function (e) { chatQuery = e.target.value; renderChat(); });
+document.getElementById("moneyPerson").addEventListener("change", function (e) { moneyPerson = e.target.value; renderMoney(); });
+document.getElementById("moneyMonth").addEventListener("change", function (e) { moneyMonth = e.target.value; renderMoney(); });
+
+// --- Profile menu (header): avatar button opens it, any click elsewhere closes it ---
+document.getElementById("menuBtn").addEventListener("click", function (e) {
+  e.stopPropagation();
+  const menu = document.getElementById("profileMenu");
+  if (!menu) return;
+  menu.hidden = !menu.hidden;
+  if (!menu.hidden) { renderSwitcher(); updateModeUI(); }
+});
+document.addEventListener("click", function (e) {
+  const menu = document.getElementById("profileMenu");
+  const btn = document.getElementById("menuBtn");
+  if (!menu || menu.hidden) return;
+  if (btn && btn.contains(e.target)) return;
+  menu.hidden = true;
+});
+document.addEventListener("keydown", function (e) {
+  if (e.key === "Escape") { const menu = document.getElementById("profileMenu"); if (menu) menu.hidden = true; }
+});
+document.getElementById("shareInviteBtn").addEventListener("click", function () {
+  const link = inviteLink();
+  if (!link) return;
+  if (navigator.share) {
+    navigator.share({ title: "Join my Circall circle", text: "Join my circle on Circall", url: link }).catch(function () { /* dismissed */ });
+  } else if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(link).then(function () { showNotice("Invite link copied — send it to your people."); }, function () { prompt("Copy this invite link:", link); });
+  } else {
+    prompt("Copy this invite link:", link);
   }
 });
 
@@ -1466,6 +2054,7 @@ const setupGoogleBtn = document.getElementById("googleBtnSetup");
 if (setupGoogleBtn) setupGoogleBtn.addEventListener("click", signInWithGoogle);
 
 // First paint: setup screen if no circle yet, otherwise the app.
+handleInviteParam();
 showScreen();
 initAuth();
 updateAuthUI();
