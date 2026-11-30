@@ -363,6 +363,24 @@ button.small-btn { padding: 5px 10px; font-size: 0.85rem; }
 .poll-result { margin: 8px 0; }
 .poll-winner { border-left: 4px solid var(--green-bar); padding-left: 8px; }
 
+/* ---------- Direct messages ----------
+   A private thread between two members. The list rows and the thread
+   use the same card and theme variables as group chat, so light and
+   dark mode both work. The unread count on a row is the red badge,
+   same as the one on the Chat tab button. */
+.dm-row {
+  display: flex; align-items: center; gap: 10px; width: 100%;
+  text-align: left; background: var(--card); border: 1px solid var(--line);
+  color: var(--ink); border-radius: var(--radius); padding: 10px 12px;
+  margin: 8px 0; cursor: pointer; font: inherit;
+}
+.dm-row:hover { background: var(--hover); }
+.dm-row-body { flex: 1; min-width: 0; }
+.dm-row-body .small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dm-row .badge { flex: 0 0 auto; }
+#dmMessages { margin: 10px 0; }
+#dmMessages p { margin: 6px 0; }
+
 .progress {
   height: 10px;
   background: var(--track);

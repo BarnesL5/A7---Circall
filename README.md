@@ -164,6 +164,56 @@ working toward.
   inside the existing rules. Old circles without polls just show
   no polls yet.
 
+## What’s in v2 Phase 4 — Direct messages (simple, 1:1)
+
+- **Private chats between two people** — group chat stays exactly
+  as it is. On the Circle tab, each member who has joined has a
+  **Message** button; the Chat tab also lists your direct-message
+  conversations at the top, newest first. Pick someone to open a
+  private thread with just the two of you.
+- **Text only** — messages have timestamps, like group chat. No
+  photos, no polls in DMs, no group DMs, no voice notes, and no
+  read receipts in this version.
+- **Unread counts** — a conversation shows how many messages you
+  have not opened yet, and the Chat tab carries the total as a
+  badge. Opening the thread clears it for you.
+- **Private by design** — DM messages never appear in group chat,
+  the Home activity feed, or anyone else’s view, and nothing about
+  them is logged to the feed. If someone leaves or is removed,
+  their threads are hidden from the other person — the messages
+  are kept, just not shown.
+- **Starting a thread** — in a strict group, only the people the
+  Host picked (plus the Host) can start a new conversation. Anyone
+  can still reply inside a thread that was started with them. The
+  Message button is hidden when you can’t start one and there is
+  no thread yet, so there is no dead button.
+- **Deleting** — you can remove your own DM message, and anyone
+  who runs the circle can remove any DM message or clear a whole
+  conversation. Deleting asks first in the app’s confirm card, and
+  removes the message for both people.
+- **Turned off where it isn’t wanted** — DMs are a toggled feature,
+  because not every organisation wants private chats:
+  - *Whole circle (Host only):* “Allow direct messages in this
+    circle” in Circle settings. Off hides the Message buttons and
+    the direct-message list for everyone; existing conversations
+    are hidden, not deleted, and come back if it is turned on
+    again.
+  - *One member (Host only):* “Allow direct messages” on a
+    member’s row. A blocked member can’t start a DM and can’t be
+    messaged; opening an existing thread with them shows a plain
+    note that direct messages with them are turned off.
+  - *Your own choice:* on your own row on the Circle tab, “Who can
+    message me directly” — Everyone in the circle, or No one.
+    Someone who chose No one can’t be messaged, and the Host
+    cannot override that choice.
+  - Out of the box, DMs are on for the circle, allowed for every
+    member, and Everyone for every person — so it just works for
+    families, and a Host narrows it only where needed.
+- **No Firebase change needed for this either** — threads travel in
+  the circle document (a dms list, next to chat and polls), inside
+  the existing rules. Old circles without DMs just show “No direct
+  messages yet”.
+
 ## What’s in v2 Phase 3 — Money, complete without banks
 
 - **Who owes whom** — every expense names who paid, how much, what it was for, and who it was for. The Money tab shows live balances like “Alex owes Jordan $24”, or “Everyone is settled up” when nothing is owed. Balances update as soon as an expense is added or marked paid.
@@ -616,6 +666,33 @@ The technical summary, for the person setting it up:
   Deleting a poll (`deleteItem("poll")`) removes its Chat post too,
   and removing a poll post removes its poll. Polls appear in the
   activity feed ("New poll: …"). No Firebase change.
+
+- **v2 Phase 4 — Direct messages (simple 1:1):** one thread per
+  pair of members in `state.dms` (id, `members: [memberId,
+  memberId]` sorted, `messages: [{ id, by, byId, text, at }]`),
+  plus `state.dmRead` (`{ [readerKey]: { [threadId]: ts } }`) for
+  unread counts. `openDm(otherId)` finds or creates the thread
+  (strict groups: `canStartDm()` gates starting only; replying in
+  an existing thread is always open), `sendDm()` posts text only
+  and logs nothing to the activity feed, `deleteDmMessage()` lets
+  the sender or a manager remove one message for both people,
+  `clearDmThread()` lets a manager clear a thread's messages.
+  `myDmThreads()` shows only threads where both people are still
+  joined members — removed members' threads are hidden, never
+  deleted. `renderDms()` draws the list (newest first, with unread
+  badges) and the open thread on the Chat tab, and updates the
+  `#dmBadge` count on the Chat tab button; the Circle tab gets a
+  Message / Open chat button per joined member in `renderMembers()`.
+  Toggles: `settings.allowDMs` (Host, circle level — off hides the
+  `#dmSection` and Message buttons, threads kept and restored),
+  `member.dmAllowed` (Host, per member — set from the checkbox on
+  their row), `member.dmForMe` ("everyone" / "none", each member's
+  own choice on their own row — the Host sees the choice as plain
+  text and cannot change it); `dmAllowedWith(other)` requires all
+  three for both people before a thread shows or a message sends,
+  and a thread that is off shows a plain note instead. Defaults:
+  on / allowed / everyone, filled in by `normalizeSettings()` and
+  `migrateState()`. No Firebase change.
 
 ## What’s NOT done yet
 

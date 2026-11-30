@@ -388,7 +388,8 @@ function defaultSettings() {
     requireApproval: false,
     rolePermissions: defaultRolePermissions(),
     strictPosting: false,   // only selected members can start new posts
-    strictPosters: []       // member ids the Host picked (Host always allowed)
+    strictPosters: [],      // member ids the Host picked (Host always allowed)
+    allowDMs: true          // direct messages on for the whole circle (Host can turn off)
   };
 }
 // Fill in any missing permission settings (existing circles) without
@@ -421,6 +422,10 @@ function normalizeSettings(s) {
   }
   if (s.settings.strictPosting === undefined) { s.settings.strictPosting = false; changed = true; }
   if (!Array.isArray(s.settings.strictPosters)) { s.settings.strictPosters = []; changed = true; }
+  // Direct messages are on for the whole circle unless the Host
+  // turned them off — existing circles get them on, so the feature
+  // works out of the box for families.
+  if (s.settings.allowDMs === undefined) { s.settings.allowDMs = true; changed = true; }
   return changed;
 }
 
@@ -446,6 +451,8 @@ function emptyState() {
     moneyRecurring: [], // { id, what, amount, paidBy, category, frequency, nextDate, active, split } — Phase 3
     goals: [],
     polls: [], // { id, question, by, at, closed, options: [{ id, label, votes: [voterKey] }] } — Phase 4
+    dms: [], // { id, members: [memberId, memberId], messages: [{ id, by, byId, text, at }] } — simple 1:1 direct messages, Phase 4
+    dmRead: {}, // { [readerKey]: { [threadId]: timestamp last read } } — unread counts, per person
     nextId: 1
   };
 }
@@ -588,6 +595,12 @@ function migrateState(s) {
       if (!m.pending) { m.pending = true; changed = true; }
     }
     if (m.displayName === undefined) { m.displayName = m.name; changed = true; }
+    // Direct messages, per member: the Host can block one member
+    // (dmAllowed), and each member chooses who can message them
+    // (dmForMe: "everyone" or "none"). Missing means allowed —
+    // existing members get DMs on, like existing circles.
+    if (m.dmAllowed === undefined) { m.dmAllowed = true; changed = true; }
+    if (!m.dmForMe) { m.dmForMe = "everyone"; changed = true; }
   });
   // Likes on chat messages and Stories, and replies on chat
   // messages, are newer fields — older entries just get empty ones.
@@ -638,6 +651,23 @@ function migrateState(s) {
     p.options.forEach(function (o) {
       if (!o.id) { o.id = s.nextId++; changed = true; }
       if (!Array.isArray(o.votes)) { o.votes = []; changed = true; }
+    });
+  });
+  // Phase 4 direct messages: one thread per pair of members, with
+  // the messages inside it. Old circles have no DMs at all — they
+  // get an empty list. Threads are never deleted here; a thread
+  // whose members are no longer both in the circle is simply hidden
+  // when it is shown, so nothing is lost.
+  if (!Array.isArray(s.dms)) { s.dms = []; changed = true; }
+  if (!s.dmRead || typeof s.dmRead !== "object") { s.dmRead = {}; changed = true; }
+  (s.dms || []).forEach(function (t) {
+    if (!t.id) { t.id = s.nextId++; changed = true; }
+    if (!Array.isArray(t.members)) { t.members = []; changed = true; }
+    if (!Array.isArray(t.messages)) { t.messages = []; changed = true; }
+    t.messages.forEach(function (m) {
+      if (!m.id) { m.id = s.nextId++; changed = true; }
+      if (m.byId === undefined) { m.byId = null; changed = true; }
+      if (!m.at) { m.at = Date.now(); changed = true; }
     });
   });
   // Phase 3 money: settlements and repeating expenses are new lists.
@@ -745,6 +775,8 @@ function toFirestoreDoc(s) {
     moneyRecurring: s.moneyRecurring || [],
     goals: s.goals || [],
     polls: s.polls || [],
+    dms: s.dms || [],
+    dmRead: s.dmRead || {},
     nextId: s.nextId || 1,
     updatedAt: firebase.firestore.FieldValue.serverTimestamp()
   };
@@ -780,6 +812,8 @@ function fromFirestoreDoc(docId, data) {
   s.moneyRecurring = Array.isArray(data.moneyRecurring) ? data.moneyRecurring : [];
   s.goals = Array.isArray(data.goals) ? data.goals : [];
   s.polls = Array.isArray(data.polls) ? data.polls : [];
+  s.dms = Array.isArray(data.dms) ? data.dms : [];
+  s.dmRead = data.dmRead && typeof data.dmRead === "object" ? data.dmRead : {};
   s.nextId = data.nextId || 1;
   s.you = state.you || (currentUser && currentUser.displayName ? currentUser.displayName : "");
   s._migrated = migrateState(s);
@@ -1670,9 +1704,25 @@ function renderMembers() {
         ["admin", "adult", "member", "viewer"].map(function (r) {
           return '<option value="' + r + '"' + (m.role === r ? " selected" : "") + '>' + esc(roleLabel(r, kind)) + '</option>';
         }).join("") + '</select></label> ';
+      // Host per-member DM toggle: block one member from direct
+      // messages (they can't start one and can't be messaged).
+      controls += '<label class="small"><input type="checkbox" data-dm-allowed="' + m.id + '"' + (m.dmAllowed !== false ? " checked" : "") + '> Allow direct messages</label> ';
       controls += '<button type="button" class="small-btn secondary" data-remove-member="' + m.id + '"' + (isLastAdmin ? " disabled" : "") + '>Remove</button>';
     }
     const pendingNote = m.pending ? '<p class="small">Not yet joined — share the invite code so they can join with their own account.</p>' : "";
+    // Direct message: anyone in the circle can message another
+    // member who has joined (not yourself, not someone still
+    // waiting to join). In a strict group, only the people the Host
+    // picked can start a new conversation — everyone else sees the
+    // button only when a thread with that person already exists,
+    // so they can still answer it.
+    let dmBtn = "";
+    if (!isSelf && !m.pending && dmCircleOn()) {
+      const existing = dmThreadFor(m.id);
+      if (existing || canStartDm()) {
+        dmBtn = '<div class="member-controls"><button type="button" class="small-btn" data-dm-member="' + m.id + '">' + (existing ? "Open chat" : "Message") + '</button></div>';
+      }
+    }
     return '<div class="card member-card">' + avatarHtml(m, 44) +
       '<div class="member-body"><h3>' + esc(memberDisplayName(m)) + (isSelf ? " (you)" : "") +
       ' <span class="role-badge">' + esc(roleLabel(m.role || "member", kind)) + '</span>' + (m.pending ? ' <span class="pending-badge">Not yet joined</span>' : "") + '</h3>' +
@@ -1685,7 +1735,16 @@ function renderMembers() {
           '" data-share="' + key + '"' + (m.sharing[key] ? " checked" : "") +
           '> Share ' + key + '</label>';
       }).join("") +
-      '</div>' : "") + (controls ? '<div class="member-controls">' + controls + '</div>' : "") +
+      '</div>' +
+      // Who can message me directly: my own choice, on my own row
+      // only. The Host sees what someone chose, but cannot change
+      // it — "No one" is the member's own setting, not the Host's.
+      (isSelf
+        ? '<label class="small">Who can message me directly <select data-dm-forme">' +
+          '<option value="everyone"' + (m.dmForMe !== "none" ? " selected" : "") + '>Everyone in the circle</option>' +
+          '<option value="none"' + (m.dmForMe === "none" ? " selected" : "") + '>No one</option>' +
+          '</select></label>'
+        : '<p class="small">Direct messages: ' + (m.dmForMe === "none" ? "No one" : "Everyone in the circle") + '</p>') : "") + (controls ? '<div class="member-controls">' + controls + '</div>' : "") + dmBtn +
       '</div></div>';
   }).join("") : "<p>No members yet — add your first member below.</p>";
 
@@ -1716,6 +1775,9 @@ function renderMembers() {
     // Strict posting: only selected members can start new posts.
     const strictBox = document.getElementById("settingStrict");
     if (strictBox) strictBox.checked = !!(state.settings && state.settings.strictPosting);
+    // Direct messages for the whole circle (Host only).
+    const dmBox = document.getElementById("settingAllowDMs");
+    if (dmBox) dmBox.checked = dmCircleOn();
     const strictWrap = document.getElementById("strictPostersWrap");
     if (strictWrap) strictWrap.hidden = !(state.settings && state.settings.strictPosting);
     const strictList = document.getElementById("strictPostersList");
@@ -2831,6 +2893,292 @@ function pollCardHtml(p) {
   return html;
 }
 
+// --- Simple 1:1 direct messages (Phase 4) ---
+// One thread per pair of members, kept in the circle document like
+// chat. A thread is private: it shows only to its two members, never
+// in group chat or the Home activity feed, and nothing about it is
+// logged to the feed. If someone leaves or is removed, their threads
+// are hidden — the messages are kept, just not shown. Text only:
+// no photos, no polls in DMs, no group DMs, no read receipts.
+let activeDmId = null; // the thread open in the Chat tab, or null
+
+function dmMemberById(id) {
+  return (state.members || []).find(function (m) { return m.id === id; }) || null;
+}
+// The two members of a thread, in a fixed order, so the same pair
+// always finds the same thread whichever of them starts it.
+function dmPairKey(a, b) {
+  return [a, b].sort(function (x, y) { return x - y; }).join("|");
+}
+function dmThreadFor(otherId) {
+  const me = myMember();
+  if (!me) return null;
+  const key = dmPairKey(me.id, otherId);
+  return (state.dms || []).find(function (t) {
+    return t.members && t.members.length === 2 && dmPairKey(t.members[0], t.members[1]) === key;
+  }) || null;
+}
+// The other person in a thread (null when they are no longer a member).
+function dmOther(t) {
+  const me = myMember();
+  if (!me || !t || !Array.isArray(t.members)) return null;
+  const otherId = t.members[0] === me.id ? t.members[1] : t.members[0];
+  return dmMemberById(otherId);
+}
+// Threads I can see: I am in them, both of us are still members
+// who have joined, and DMs are currently allowed for this pair
+// (see dmAllowedWith below). Hidden threads are not deleted —
+// they just don't show, and come back when DMs are allowed again.
+function myDmThreads() {
+  const me = myMember();
+  if (!me) return [];
+  return (state.dms || []).filter(function (t) {
+    if (!t.members || t.members.indexOf(me.id) < 0) return false;
+    const other = dmOther(t);
+    return !!(other && !other.pending) && dmAllowedWith(other);
+  });
+}
+// Unread messages in a thread for the person using the app: sent by
+// the other person after the last time I opened this thread.
+function dmUnread(t) {
+  const me = myMember();
+  if (!me || !t) return 0;
+  const read = (state.dmRead && state.dmRead[likeKey()] && state.dmRead[likeKey()][t.id]) || 0;
+  let n = 0;
+  (t.messages || []).forEach(function (m) {
+    if (m.byId !== me.id && (m.at || 0) > read) n++;
+  });
+  return n;
+}
+function dmTotalUnread() {
+  return myDmThreads().reduce(function (sum, t) { return sum + dmUnread(t); }, 0);
+}
+function markDmRead(t) {
+  if (!t || dmUnread(t) === 0) return;
+  if (!state.dmRead) state.dmRead = {};
+  const key = likeKey();
+  if (!state.dmRead[key]) state.dmRead[key] = {};
+  state.dmRead[key][t.id] = Date.now();
+  save(state);
+}
+// Can this person START a new DM thread? In a strict group only the
+// people the Host picked (plus the Host) can start new posts — the
+// same rule as starting a chat message. Replying inside a thread
+// that already exists is never limited: if someone started a thread
+// with you, you can answer it.
+function canStartDm() {
+  if (!myRole()) return false;
+  if (!state.settings || !state.settings.strictPosting) return true;
+  if (isHost()) return true;
+  const me = myMember();
+  if (!me) return false;
+  return (state.settings.strictPosters || []).indexOf(me.id) >= 0;
+}
+// --- DM toggles: three levels, all must allow a thread to be used ---
+// 1. Circle level (Host only): "Allow direct messages in this
+//    circle" — off hides DMs for everyone, on brings them back.
+// 2. Per member (Host only): the Host can block one member — that
+//    person can't start a DM and can't be messaged.
+// 3. Personal (each member's own choice): who can DM me —
+//    "Everyone in the circle" or "No one". The Host cannot override
+//    someone's "No one". Missing values count as allowed, so
+//    existing circles and members get DMs on.
+function dmCircleOn() {
+  return !state.settings || state.settings.allowDMs !== false;
+}
+function dmHostAllows(m) {
+  return !m || m.dmAllowed !== false;
+}
+function dmPersonalAllows(m) {
+  return !m || m.dmForMe !== "none";
+}
+// Is a thread between me and `other` currently allowed — from my
+// side, and theirs? All three checks must pass, for both people:
+// a thread is only shown when it is allowed for everyone in it.
+function dmAllowedWith(other) {
+  const me = myMember();
+  if (!me || !other) return false;
+  return dmCircleOn() && dmHostAllows(me) && dmHostAllows(other) &&
+    dmPersonalAllows(me) && dmPersonalAllows(other);
+}
+// Open a private thread with one member: from their Message button
+// on the Circle tab, or from the conversation list. Creates the
+// thread when there isn't one yet, and shows it in the Chat tab.
+function openDm(otherId) {
+  const me = myMember();
+  if (!me) return deny("Join the circle first — direct messages are only for members.");
+  if (otherId === me.id) return false;
+  const other = dmMemberById(otherId);
+  if (!other || other.pending) return deny("That person hasn't joined yet, so you can't message them directly.");
+  const t = dmThreadFor(otherId);
+  if (t) {
+    if (!dmAllowedWith(other)) {
+      // The thread exists, but DMs are off for this pair now — open
+      // it anyway, so the plain note shows instead of the messages.
+      activeDmId = t.id;
+      switchTab("chat");
+      renderDms();
+      return false;
+    }
+  } else {
+    // No thread yet — each toggle gets its own plain note, so the
+    // person knows which one is stopping them.
+    if (!dmCircleOn()) return deny("Direct messages are turned off in this circle.");
+    if (!dmHostAllows(me)) return deny("Direct messages are turned off for you in this circle. Ask the Host if you need it changed.");
+    if (!dmHostAllows(other)) return deny("Direct messages with " + memberDisplayName(other) + " are turned off.");
+    if (!dmPersonalAllows(other)) return deny(memberDisplayName(other) + " has turned off direct messages.");
+    if (!dmPersonalAllows(me)) return deny("You've turned off direct messages — change who can message you on the Circle tab to message people.");
+    if (!canStartDm()) return deny("Only selected members can start new conversations in this circle — but you can still reply if someone messages you. Ask the Host if you need it changed.");
+    const created = { id: state.nextId++, members: [me.id, otherId].sort(function (a, b) { return a - b; }), messages: [] };
+    state.dms.push(created);
+    save(state);
+    activeDmId = created.id;
+    markDmRead(created);
+    switchTab("chat");
+    renderDms();
+    const input = document.getElementById("dmInput");
+    if (input) input.focus();
+    return true;
+  }
+  activeDmId = t.id;
+  markDmRead(t);
+  switchTab("chat");
+  renderDms();
+  const input = document.getElementById("dmInput");
+  if (input) input.focus();
+  return true;
+}
+// The thread open right now (null when the list is showing instead).
+// This finds the thread even when DMs are off for it — renderDms
+// then shows the plain "turned off" note instead of the messages.
+// A thread whose other person left the circle is not openable at all.
+function activeDmThread() {
+  if (!activeDmId) return null;
+  const me = myMember();
+  if (!me) return null;
+  const t = (state.dms || []).find(function (x) { return x.id === activeDmId; });
+  if (!t || !t.members || t.members.indexOf(me.id) < 0) { activeDmId = null; return null; }
+  const other = dmOther(t);
+  if (!other || other.pending) { activeDmId = null; return null; }
+  return t;
+}
+// Send a text message in the open thread. Only the two people in it
+// can see it — nothing is added to group chat or the activity feed.
+// If DMs were turned off for this pair since the thread opened,
+// sending stops too (the thread view says so in plain words).
+function sendDm(text) {
+  const t = activeDmThread();
+  const me = myMember();
+  if (!t || !me) return false;
+  if (!dmAllowedWith(dmOther(t))) return deny("Direct messages with " + memberDisplayName(dmOther(t)) + " are turned off.");
+  text = (text || "").trim();
+  if (!text) return false;
+  t.messages.push({ id: state.nextId++, by: myDisplayName(), byId: me.id, text: text, at: Date.now() });
+  markDmRead(t);
+  save(state);
+  renderDms();
+  return true;
+}
+// Delete one DM message: the person who sent it, or someone who runs
+// the circle. It is removed for both people.
+function deleteDmMessage(threadId, msgId) {
+  const t = (state.dms || []).find(function (x) { return x.id === threadId; });
+  if (!t) return false;
+  const m = (t.messages || []).find(function (x) { return x.id === msgId; });
+  if (!m) return false;
+  const me = myMember();
+  if (!(me && m.byId === me.id) && !can("manage")) return deny();
+  showConfirm("Remove this message? It will be gone for both of you.", function () {
+    t.messages = t.messages.filter(function (x) { return x.id !== msgId; });
+    save(state); renderDms(); showNotice("Message removed.");
+  }, "Remove");
+  return true;
+}
+// Clear a whole thread's messages (someone who runs the circle only).
+// The thread itself stays, so the two people can message again.
+function clearDmThread(threadId) {
+  const t = (state.dms || []).find(function (x) { return x.id === threadId; });
+  if (!t || !can("manage")) return deny();
+  showConfirm("Clear this whole conversation? All its messages will be gone for both of you.", function () {
+    t.messages = [];
+    save(state); renderDms(); showNotice("Conversation cleared.");
+  }, "Clear");
+  return true;
+}
+
+// --- Direct messages on the Chat tab ---
+// The list of my conversations (newest first), and the open thread.
+// The Chat tab button carries the unread count as a badge. When the
+// Host turns DMs off for the whole circle, the whole section hides
+// (no list, no Message buttons elsewhere) — threads come back when
+// it is turned on again. When an open thread is off for its pair
+// (Host-blocked, or one of them set "No one"), the thread view shows
+// a plain note instead of the messages and the send box.
+function renderDms() {
+  const sectionEl = document.getElementById("dmSection");
+  const listEl = document.getElementById("dmList");
+  const threadEl = document.getElementById("dmThread");
+  const badge = document.getElementById("dmBadge");
+  const total = dmCircleOn() ? dmTotalUnread() : 0;
+  if (badge) { badge.hidden = total === 0; badge.textContent = total ? String(total) : ""; }
+  if (sectionEl) sectionEl.hidden = !dmCircleOn();
+  if (!dmCircleOn()) return;
+  if (!listEl || !threadEl) return;
+  const threads = myDmThreads().slice().sort(function (a, b) {
+    const la = (a.messages || []).length ? a.messages[a.messages.length - 1].at || 0 : 0;
+    const lb = (b.messages || []).length ? b.messages[b.messages.length - 1].at || 0 : 0;
+    return lb - la;
+  });
+  const t = activeDmThread();
+  // The list is always kept fresh, even while a thread is open
+  // (hidden then) — its content must not go stale.
+  listEl.innerHTML = threads.length ? threads.map(function (th) {
+    const other = dmOther(th);
+    const last = (th.messages || [])[(th.messages || []).length - 1];
+    const unread = dmUnread(th);
+    return '<button type="button" class="dm-row" data-dm-open="' + th.id + '">' +
+      avatarHtml(other, 36) +
+      '<span class="dm-row-body"><strong>' + esc(memberDisplayName(other)) + '</strong>' +
+      (last ? ' <span class="small">' + esc(last.text.length > 60 ? last.text.slice(0, 60) + "…" : last.text) + '</span>' : ' <span class="small">No messages yet</span>') +
+      (last && last.at ? ' <span class="small">· ' + esc(formatWhen(last.at)) + '</span>' : "") + '</span>' +
+      (unread ? ' <span class="badge">' + unread + '</span>' : "") + '</button>';
+  }).join("") : "<p>No direct messages yet — pick someone on the Circle tab to message them.</p>";
+  // The open thread, or the list when none is open.
+  threadEl.hidden = !t;
+  listEl.hidden = !!t;
+  if (!t) return;
+  const other = dmOther(t);
+  const nameEl = document.getElementById("dmThreadName");
+  if (nameEl) nameEl.textContent = "Chat with " + memberDisplayName(other);
+  const clearBtn = document.getElementById("dmClearBtn");
+  const formEl = document.getElementById("dmForm");
+  const noteEl = document.getElementById("dmNote");
+  const msgsEl = document.getElementById("dmMessages");
+  // DMs off for this pair now: a plain note, no messages, no send box.
+  if (!dmAllowedWith(other)) {
+    if (clearBtn) clearBtn.hidden = true;
+    if (formEl) formEl.hidden = true;
+    if (noteEl) noteEl.textContent = "Direct messages with " + memberDisplayName(other) + " are turned off.";
+    if (msgsEl) msgsEl.innerHTML = "<p>Direct messages with " + esc(memberDisplayName(other)) + " are turned off.</p>";
+    return;
+  }
+  if (clearBtn) clearBtn.hidden = !can("manage");
+  if (formEl) formEl.hidden = false;
+  if (noteEl) noteEl.textContent = "Only you and " + memberDisplayName(other) + " can see this.";
+  if (msgsEl) {
+    const me = myMember();
+    msgsEl.innerHTML = t.messages.length ? t.messages.map(function (m) {
+      const mine = me && m.byId === me.id;
+      const canRemove = (mine || can("manage"));
+      const when = m.at ? ' <span class="msg-time">' + esc(formatWhen(m.at)) + '</span>' : "";
+      return '<p><strong>' + esc(m.by || memberDisplayName(other)) + ':</strong> ' + esc(m.text) + when +
+        (canRemove ? ' <button type="button" class="small-btn secondary" data-dm-delete="' + m.id + '">Remove</button>' : "") + '</p>';
+    }).join("") : "<p>No messages yet — say hello.</p>";
+  }
+  // I am looking at this thread, so its unread count clears.
+  if (dmUnread(t) > 0) markDmRead(t);
+}
+
 // Chat reply in progress (set by the Reply button on a message).
 // Replying is open to everyone, even in a strict group where starting
 // a new message is limited — so the chat box stays usable while
@@ -2886,6 +3234,7 @@ function renderAll() {
   renderAvailability();
   renderHelp();
   renderChat();
+  renderDms();
   renderCheckins();
   renderStories();
   renderMoney();
@@ -3109,16 +3458,19 @@ function deleteItem(kind, id) {
   }
 }
 
+// Switch to one tab (used by the tab buttons and by opening a DM).
+function switchTab(name) {
+  document.querySelectorAll(".tabs button").forEach(function (b) { b.classList.toggle("active", b.dataset.tab === name); });
+  document.querySelectorAll(".tab").forEach(function (t) { t.classList.toggle("active", t.id === "tab-" + name); });
+  // Opening the Check-ins tab: give the map its size again (it was
+  // made while hidden, so it has no size until now).
+  if (name === "checkins") refreshCheckinMap();
+}
+
 // --- Tabs ---
 document.querySelectorAll(".tabs button").forEach(function (btn) {
   btn.addEventListener("click", function () {
-    document.querySelectorAll(".tabs button").forEach(function (b) { b.classList.remove("active"); });
-    document.querySelectorAll(".tab").forEach(function (t) { t.classList.remove("active"); });
-    btn.classList.add("active");
-    document.getElementById("tab-" + btn.dataset.tab).classList.add("active");
-    // Opening the Check-ins tab: give the map its size again (it was
-    // made while hidden, so it has no size until now).
-    if (btn.dataset.tab === "checkins") refreshCheckinMap();
+    switchTab(btn.dataset.tab);
   });
 });
 
@@ -3230,6 +3582,19 @@ document.addEventListener("click", function (e) {
     return;
   }
   if (t.matches("[data-delete-poll]")) { deleteItem("poll", Number(t.dataset.deletePoll)); return; }
+  // Direct messages: start one from the Circle tab, open one from
+  // the conversation list, or remove one message in the open thread.
+  if (t.matches("[data-dm-member]")) { openDm(Number(t.dataset.dmMember)); return; }
+  if (t.matches("[data-dm-open]")) {
+    const th = (state.dms || []).find(function (x) { return x.id === Number(t.dataset.dmOpen); });
+    if (th) { activeDmId = th.id; markDmRead(th); renderDms(); }
+    return;
+  }
+  if (t.matches("[data-dm-delete]")) {
+    const th = activeDmThread();
+    if (th) deleteDmMessage(th.id, Number(t.dataset.dmDelete));
+    return;
+  }
   // Composer poll options: remove one option row (at least 2 stay).
   if (t.matches("[data-poll-remove-option]")) {
     const row = t.closest ? t.closest(".poll-option-row") : null;
@@ -3407,6 +3772,41 @@ document.addEventListener("change", function (e) {
     applyPermissions();
     return;
   }
+  // Direct messages for the whole circle (Host only). Turning them
+  // off hides the DM section and the Message buttons; existing
+  // threads are kept, and come back when it is turned on again.
+  if (t.id === "settingAllowDMs") {
+    if (!can("roles")) { renderMembers(); return deny("Only the person who runs this circle (the Host) can change these settings."); }
+    normalizeSettings(state);
+    state.settings.allowDMs = t.checked;
+    save(state);
+    renderAll();
+    return;
+  }
+  // Direct messages for one member (Host only): block or allow
+  // that person. A blocked member can't start a DM and can't be
+  // messaged; their existing threads hide until allowed again.
+  if (t.matches("[data-dm-allowed]")) {
+    if (!can("roles")) { renderMembers(); return deny("Only the person who runs this circle (the Host) can change these settings."); }
+    const m = state.members.find(function (x) { return x.id === Number(t.dataset.dmAllowed); });
+    if (!m) return;
+    m.dmAllowed = t.checked;
+    save(state);
+    renderAll();
+    return;
+  }
+  // Who can message me directly: my own choice, on my own row
+  // only — "Everyone in the circle" or "No one". The Host cannot
+  // change someone else's choice, so this only ever touches my
+  // own member record.
+  if (t.matches("[data-dm-forme]")) {
+    const me = myMember();
+    if (!me) return;
+    me.dmForMe = t.value === "none" ? "none" : "everyone";
+    save(state);
+    renderAll();
+    return;
+  }
   if (t.id === "digestPref") { setDigestPref(t.value); renderDigest(); return; }
   if (t.id === "composerPhoto") {
     const prev = document.getElementById("composerPhotoPreview");
@@ -3531,6 +3931,12 @@ onSubmit("chatForm", function () {
   chatReplyTo = null;
   const bar = document.getElementById("chatReplyBar");
   if (bar) bar.hidden = true;
+});
+
+onSubmit("dmForm", function () {
+  const text = document.getElementById("dmInput").value.trim();
+  if (!text) return;
+  sendDm(text);
 });
 
 onSubmit("checkinForm", function () {
@@ -4021,6 +4427,16 @@ document.getElementById("chatReplyCancel").addEventListener("click", function ()
   const bar = document.getElementById("chatReplyBar");
   if (bar) bar.hidden = true;
   applyPermissions();
+});
+// Direct messages: back to the conversation list, or clear the open
+// thread (someone who runs the circle only — see clearDmThread).
+document.getElementById("dmBackBtn").addEventListener("click", function () {
+  activeDmId = null;
+  renderDms();
+});
+document.getElementById("dmClearBtn").addEventListener("click", function () {
+  const th = activeDmThread();
+  if (th) clearDmThread(th.id);
 });
 document.getElementById("notifBtn").addEventListener("click", function () {
   const panel = document.getElementById("notifPanel");

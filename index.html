@@ -200,7 +200,7 @@
       <button type="button" data-tab="circle">Circle</button>
       <button type="button" data-tab="availability">Availability</button>
       <button type="button" data-tab="help">Request Board <span id="helpBadge" class="badge" hidden></span></button>
-      <button type="button" data-tab="chat">Chat</button>
+      <button type="button" data-tab="chat">Chat <span id="dmBadge" class="badge" hidden></span></button>
       <button type="button" data-tab="stories">Stories</button>
       <button type="button" data-tab="checkins">Check-ins</button>
       <button type="button" data-tab="money">Money</button>
@@ -269,6 +269,11 @@
               <p class="small"><strong>Who can start a new post?</strong></p>
               <div id="strictPostersList"></div>
             </div>
+          </div>
+          <div class="card">
+            <h4>Direct messages</h4>
+            <label class="setting-row"><input type="checkbox" id="settingAllowDMs"> Allow direct messages in this circle</label>
+            <p class="small">On, so families can message each other one-to-one. Turn it off for organisations that don't want private chats — the Message buttons and the direct-message list hide, and existing conversations are hidden, not deleted. They come back if you turn it on again. You can also block direct messages for one person at a time, on their row on the Circle tab.</p>
           </div>
           <div class="card">
             <label class="setting-row"><input type="checkbox" id="settingApproval"> Ask before someone new joins</label>
@@ -355,6 +360,25 @@
       <section id="tab-chat" class="tab">
         <h2>Circle chat</h2>
         <p class="hint">Chat for this circle only — polls appear here too.</p>
+        <div id="dmSection">
+        <h3>Direct messages</h3>
+        <p class="hint">Private chats between two people in this circle — only you two can see them. Pick someone on the Circle tab to start one.</p>
+        <div id="dmList"></div>
+        <div id="dmThread" hidden>
+          <div class="actions">
+            <button type="button" class="small-btn secondary" id="dmBackBtn">← All direct messages</button>
+            <button type="button" class="small-btn secondary" id="dmClearBtn" hidden>Clear conversation</button>
+          </div>
+          <h3 id="dmThreadName"></h3>
+          <div id="dmMessages" class="chat-log"></div>
+          <form id="dmForm">
+            <input id="dmInput" type="text" placeholder="Message…" required>
+            <button type="submit">Send</button>
+          </form>
+          <p id="dmNote" class="small"></p>
+        </div>
+        </div>
+        <h3>Group chat</h3>
         <div class="actions">
           <button type="button" class="primary" data-open-composer>Create a post</button>
           <span class="small">Posts to Stories — a few words for now.</span>
