@@ -341,6 +341,28 @@ button.small-btn { padding: 5px 10px; font-size: 0.85rem; }
 
 .chat-log p { margin: 6px 0; }
 
+/* ---------- Polls ----------
+   A poll lives inside a Chat message. Options are buttons (tap to
+   vote, tap another to change it); the bar shows the share of the
+   vote. All theme variables, so light and dark mode both work. */
+.poll-option-row { display: flex; gap: 8px; margin-bottom: 8px; }
+.poll-option-row input { flex: 1; min-width: 0; }
+.poll-in-chat { margin-bottom: 10px; }
+.poll-vote {
+  display: block; width: 100%; text-align: left;
+  background: var(--card); border: 1px solid var(--line); color: var(--ink);
+  border-radius: 12px; padding: 10px 12px; margin: 8px 0; cursor: pointer; font: inherit;
+}
+.poll-vote:hover { background: var(--hover); }
+.poll-voted { border-color: var(--brand); background: var(--brand-soft); }
+.poll-bar {
+  display: block; height: 8px; background: var(--track);
+  border-radius: 4px; margin-top: 6px; overflow: hidden;
+}
+.poll-bar > span { display: block; height: 100%; background: var(--brand); border-radius: 4px; }
+.poll-result { margin: 8px 0; }
+.poll-winner { border-left: 4px solid var(--green-bar); padding-left: 8px; }
+
 .progress {
   height: 10px;
   background: var(--track);

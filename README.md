@@ -137,6 +137,33 @@ working toward.
   time), inside the circle document the existing rules already
   cover.
 
+## What’s in v2 Phase 4 — Polls
+
+- **Polls live in Chat, not on their own tab** — ask the circle a
+  question from the “Create a post” composer: pick Poll (next to
+  Text / Picture / Video), write the question and 2 to 6 options,
+  and it posts to Chat as a poll post, where everyone votes inline.
+- **One vote per person, changeable while open** — tap an option
+  to vote, tap another to move your vote. Each option shows its
+  vote count and percentage, who voted for it, and who has not
+  voted yet. No secret ballots — votes are open, like a family
+  circle.
+- **Closing and deleting** — the person who asked, or anyone who
+  runs the circle, can close a poll. Closing stops voting and
+  marks the winner in plain words (“Most votes: …”). Closed polls
+  stay visible in Chat below the open ones. Deleting a poll asks
+  first in the app’s confirm card, and removes the poll post from
+  Chat too.
+- **Who can ask** — creating a poll uses the same permission as
+  posting a request, so Child / Viewer is off by default unless
+  the Host allows it. The Poll choice is hidden in the composer
+  for anyone who can’t post one, so there is no dead button.
+  Voting is open to every member, like replying in chat.
+- **No Firebase change needed for this either** — polls travel in
+  the circle document (a polls list, next to requests and chat),
+  inside the existing rules. Old circles without polls just show
+  no polls yet.
+
 ## What’s in v2 Phase 3 — Money, complete without banks
 
 - **Who owes whom** — every expense names who paid, how much, what it was for, and who it was for. The Money tab shows live balances like “Alex owes Jordan $24”, or “Everyone is settled up” when nothing is owed. Balances update as soon as an expense is added or marked paid.
@@ -572,6 +599,23 @@ The technical summary, for the person setting it up:
   (`.checkin-map` in `styles.css`, 280px high, 240px on phones).
   No Firebase rule or config change; Google Maps was deliberately
   not wired in (billing account + API key not agreed).
+
+- **v2 Phase 4 — Polls:** no dedicated Polls tab, per LaMarion's
+  design change — polls are created in the "Create a post"
+  composer (Poll choice next to Text / Picture / Video, `#composerPollWrap`
+  with question + 2–6 option rows) and posted to Chat as a message
+  with `pollId`; `renderChat()` renders the poll inline via
+  `pollCardHtml()`. Polls live in `state.polls` (id, question, by,
+  at, closed, options with `votes` voter keys — same keys as likes);
+  `createPoll()` / `voteInPoll()` / `closePoll()` are the entry
+  points (one vote per member, changeable while open; voting keys
+  off the voter's member record so non-voters are worked out the
+  same way). Creating uses `can("requests")`; the Poll chip is
+  hidden when that is off (`updateComposerMedia()`), and
+  `setComposerType("poll")` falls back to Text with a plain notice.
+  Deleting a poll (`deleteItem("poll")`) removes its Chat post too,
+  and removing a poll post removes its poll. Polls appear in the
+  activity feed ("New poll: …"). No Firebase change.
 
 ## What’s NOT done yet
 

@@ -445,6 +445,7 @@ function emptyState() {
     moneySettlements: [], // { id, from, to, amount, at } — money paid back, Phase 3
     moneyRecurring: [], // { id, what, amount, paidBy, category, frequency, nextDate, active, split } — Phase 3
     goals: [],
+    polls: [], // { id, question, by, at, closed, options: [{ id, label, votes: [voterKey] }] } — Phase 4
     nextId: 1
   };
 }
@@ -624,6 +625,21 @@ function migrateState(s) {
     if (g.who === undefined) { g.who = ""; changed = true; }
     if (!Array.isArray(g.undoStack)) { g.undoStack = []; changed = true; }
   });
+  // Phase 4 polls: a poll's votes are a list of voter keys (same
+  // keys as chat/Story likes — an account id, or "local:Name").
+  // Old circles have no polls at all — they get an empty list.
+  if (!Array.isArray(s.polls)) { s.polls = []; changed = true; }
+  (s.polls || []).forEach(function (p) {
+    if (!p.id) { p.id = s.nextId++; changed = true; }
+    if (p.closed === undefined) { p.closed = false; changed = true; }
+    if (p.by === undefined) { p.by = ""; changed = true; }
+    if (!p.at) { p.at = Date.now(); changed = true; }
+    if (!Array.isArray(p.options)) { p.options = []; changed = true; }
+    p.options.forEach(function (o) {
+      if (!o.id) { o.id = s.nextId++; changed = true; }
+      if (!Array.isArray(o.votes)) { o.votes = []; changed = true; }
+    });
+  });
   // Phase 3 money: settlements and repeating expenses are new lists.
   if (!Array.isArray(s.moneySettlements)) { s.moneySettlements = []; changed = true; }
   if (!Array.isArray(s.moneyRecurring)) { s.moneyRecurring = []; changed = true; }
@@ -728,6 +744,7 @@ function toFirestoreDoc(s) {
     moneySettlements: s.moneySettlements || [],
     moneyRecurring: s.moneyRecurring || [],
     goals: s.goals || [],
+    polls: s.polls || [],
     nextId: s.nextId || 1,
     updatedAt: firebase.firestore.FieldValue.serverTimestamp()
   };
@@ -762,6 +779,7 @@ function fromFirestoreDoc(docId, data) {
   s.moneySettlements = Array.isArray(data.moneySettlements) ? data.moneySettlements : [];
   s.moneyRecurring = Array.isArray(data.moneyRecurring) ? data.moneyRecurring : [];
   s.goals = Array.isArray(data.goals) ? data.goals : [];
+  s.polls = Array.isArray(data.polls) ? data.polls : [];
   s.nextId = data.nextId || 1;
   s.you = state.you || (currentUser && currentUser.displayName ? currentUser.displayName : "");
   s._migrated = migrateState(s);
@@ -1919,6 +1937,19 @@ function renderChat() {
   document.getElementById("chatLog").innerHTML = shown.length
     ? shown.map(function (x) {
         const m = x.m, i = x.i;
+        // A poll post: the poll itself (question, options, votes)
+        // lives in state.polls; the message just points at it, so
+        // votes stay in step wherever the poll is shown.
+        if (m.pollId) {
+          const poll = (state.polls || []).find(function (p) { return p.id === m.pollId; });
+          if (poll) {
+            const when = m.at ? ' <span class="msg-time">' + esc(formatWhen(m.at)) + '</span>' : "";
+            return '<div class="card poll-in-chat"><p><strong>' + esc(m.who) + '</strong> asked a question' + when + '</p>' +
+              pollCardHtml(poll) +
+              (canMod ? '<p><button type="button" class="small-btn secondary" data-delete-msg="' + i + '">Remove</button></p>' : "") + '</div>';
+          }
+          // The poll is gone (deleted) — show the message as plain text.
+        }
         const likes = Array.isArray(m.likes) ? m.likes : [];
         const liked = likes.indexOf(me) >= 0;
         const reply = m.replyTo
@@ -2078,6 +2109,14 @@ document.getElementById("checkinLocBtn").addEventListener("click", function () {
   }, function () {
     showNotice("Couldn't get your location — just type the place instead.");
   }, { timeout: 10000 });
+});
+
+// Composer poll options: reveal the next hidden option row (up to 6).
+document.getElementById("composerPollAddOptionBtn").addEventListener("click", function () {
+  const rows = pollOptionRows();
+  const next = rows.find(function (r) { return r.hidden; });
+  if (next) next.hidden = false;
+  updatePollOptionsUI();
 });
 
 // Stories live on their own tab now, next to Chat. A Story can be
@@ -2633,6 +2672,165 @@ function renderGoals() {
     : "<p>No goals yet — add something to work toward together.</p>";
 }
 
+// --- Polls (Phase 4) ---
+// A poll is created in the "Create a post" composer (Poll choice)
+// and posted to Chat as a poll post, where everyone votes inline.
+// Polls live in the circle document as state.polls, travelling the
+// same way as requests/chat/money — no Firebase change. One vote
+// per member, changeable while the poll is open; votes are open
+// (voter names are shown), like a family circle. Creating a poll
+// uses the same permission as posting a request; voting is open to
+// every member, like replying in chat.
+function pollVoterKey(m) {
+  if (!m) return "";
+  return m.uid ? m.uid : "local:" + memberDisplayName(m);
+}
+// The name shown for a voter key (same keys as chat/Story likes).
+function voterDisplayName(key) {
+  const m = (state.members || []).find(function (x) { return pollVoterKey(x) === key; });
+  if (m) return memberDisplayName(m);
+  if (key && key.indexOf("local:") === 0) return key.slice(6);
+  return key || "";
+}
+// How many different members have voted on this poll.
+function pollVoterCount(p) {
+  const seen = {};
+  (p.options || []).forEach(function (o) {
+    (o.votes || []).forEach(function (v) { seen[v] = true; });
+  });
+  return Object.keys(seen).length;
+}
+// Joined members who have not voted yet.
+function pollNonVoters(p) {
+  const voted = {};
+  (p.options || []).forEach(function (o) {
+    (o.votes || []).forEach(function (v) { voted[v] = true; });
+  });
+  return (state.members || []).filter(function (m) { return !m.pending && !voted[pollVoterKey(m)]; })
+    .map(function (m) { return memberDisplayName(m); });
+}
+// The option(s) with the most votes (empty when nobody has voted).
+function pollWinner(p) {
+  let best = 0;
+  (p.options || []).forEach(function (o) { best = Math.max(best, (o.votes || []).length); });
+  if (!best) return [];
+  return (p.options || []).filter(function (o) { return (o.votes || []).length === best; });
+}
+// The option rows in the composer (2 shown to start, up to 6).
+function pollOptionRows() {
+  const wrap = document.getElementById("composerPollOptions");
+  if (!wrap || !wrap.querySelectorAll) return [];
+  return Array.prototype.slice.call(wrap.querySelectorAll(".poll-option-row"));
+}
+function updatePollOptionsUI() {
+  const rows = pollOptionRows();
+  const visible = rows.filter(function (r) { return !r.hidden; });
+  const addBtn = document.getElementById("composerPollAddOptionBtn");
+  if (addBtn) addBtn.hidden = visible.length >= 6;
+  rows.forEach(function (r) {
+    const btn = r.querySelector ? r.querySelector("[data-poll-remove-option]") : null;
+    if (btn) btn.hidden = visible.length <= 2;
+  });
+}
+function resetPollOptionRows() {
+  pollOptionRows().forEach(function (r, i) {
+    r.hidden = i >= 2;
+    const inp = r.querySelector ? r.querySelector("input") : null;
+    if (inp) inp.value = "";
+  });
+  updatePollOptionsUI();
+}
+// Build a poll from a question and option labels. Returns the poll,
+// or null when it can't be made (with a plain message, no pop-up).
+function createPoll(question, labels) {
+  if (!can("requests")) { deny("Your role in this circle can't post polls yet. Ask the Host if you need it changed."); return null; }
+  question = (question || "").trim();
+  labels = (labels || []).map(function (s) { return String(s || "").trim(); }).filter(Boolean);
+  if (!question) { showNotice("Write a question first."); return null; }
+  if (labels.length < 2) { showNotice("A poll needs at least two options."); return null; }
+  const poll = {
+    id: state.nextId++,
+    question: question,
+    by: myDisplayName(),
+    at: Date.now(),
+    closed: false,
+    options: labels.slice(0, 6).map(function (label) {
+      return { id: state.nextId++, label: label, votes: [] };
+    })
+  };
+  state.polls.push(poll);
+  return poll;
+}
+// Vote (or change a vote) on an open poll. One vote per member:
+// the old vote is taken off before the new one goes on. The key is
+// the voter's member key (their account id, or "local:Name") — the
+// same key non-voters are worked out from, so a vote always counts
+// the voter as having voted.
+function voteInPoll(pollId, optionId) {
+  const p = (state.polls || []).find(function (x) { return x.id === pollId; });
+  if (!p || p.closed) return false;
+  const me = myMember();
+  if (!me) return false;
+  const key = pollVoterKey(me);
+  (p.options || []).forEach(function (o) {
+    o.votes = (o.votes || []).filter(function (v) { return v !== key; });
+  });
+  const opt = (p.options || []).find(function (o) { return o.id === optionId; });
+  if (!opt) return false;
+  opt.votes.push(key);
+  save(state); renderChat(); renderHome();
+  return true;
+}
+// Close a poll: the creator, or anyone who runs the circle.
+function closePoll(pollId) {
+  const p = (state.polls || []).find(function (x) { return x.id === pollId; });
+  if (!p || p.closed) return false;
+  if (!(isItemOwner(p.by) || can("manage"))) return deny();
+  p.closed = true;
+  logActivity("poll", "Poll closed: " + p.question);
+  save(state); renderChat(); renderHome();
+  return true;
+}
+// One poll, as it shows inside a Chat message: options with counts
+// and percentages, who voted for each, who has not voted yet, and
+// Close / Delete for the creator or someone who runs the circle.
+function pollCardHtml(p) {
+  const total = pollVoterCount(p);
+  const nonVoters = pollNonVoters(p);
+  const winners = pollWinner(p);
+  const me = myMember();
+  const myKey = me ? pollVoterKey(me) : "";
+  let html = '<p><strong>Poll:</strong> ' + esc(p.question) + '</p>' +
+    '<p class="small">Asked by ' + esc(p.by || "Someone") + (p.at ? ' · ' + esc(formatWhen(p.at)) : '') + (p.closed ? ' · Closed' : '') + '</p>';
+  html += (p.options || []).map(function (o) {
+    const votes = (o.votes || []).length;
+    const pct = total ? Math.round((votes / total) * 100) : 0;
+    const names = (o.votes || []).map(voterDisplayName).filter(Boolean);
+    const mine = myKey && (o.votes || []).indexOf(myKey) >= 0;
+    const bar = '<span class="poll-bar"><span style="width:' + pct + '%"></span></span>';
+    const isWinner = p.closed && winners.indexOf(o) >= 0;
+    if (p.closed) {
+      return '<div class="poll-result' + (isWinner ? " poll-winner" : "") + '"><strong>' + esc(o.label) + '</strong> — ' + votes + ' vote' + (votes === 1 ? "" : "s") + ' (' + pct + '%)' + bar +
+        (names.length ? '<span class="small">' + names.map(esc).join(", ") + '</span>' : "") + '</div>';
+    }
+    return '<button type="button" class="poll-vote' + (mine ? " poll-voted" : "") + '" data-vote-poll="' + p.id + '" data-vote-option="' + o.id + '">' +
+      '<strong>' + esc(o.label) + '</strong> — ' + votes + ' vote' + (votes === 1 ? "" : "s") + ' (' + pct + '%)' + bar +
+      (names.length ? '<span class="small">' + names.map(esc).join(", ") + '</span>' : "") + '</button>';
+  }).join("");
+  html += '<p class="small">' + total + ' voter' + (total === 1 ? "" : "s") +
+    (nonVoters.length ? ' · Not voted yet: ' + nonVoters.map(esc).join(", ") : "") + '</p>';
+  if (p.closed) {
+    html += winners.length
+      ? '<p><strong>Most votes: ' + winners.map(function (o) { return esc(o.label); }).join(", ") + '</strong></p>'
+      : '<p class="small">Nobody voted on this poll.</p>';
+  }
+  const canClose = !p.closed && (isItemOwner(p.by) || can("manage"));
+  const canRemove = canEditItem(p.by);
+  if (canClose) html += '<p><button type="button" class="small-btn" data-close-poll="' + p.id + '">Close poll</button></p>';
+  if (canRemove) html += '<p><button type="button" class="small-btn secondary" data-delete-poll="' + p.id + '">Delete</button></p>';
+  return html;
+}
+
 // Chat reply in progress (set by the Reply button on a message).
 // Replying is open to everyone, even in a strict group where starting
 // a new message is limited — so the chat box stays usable while
@@ -2893,6 +3091,14 @@ function deleteItem(kind, id) {
       state.goals = state.goals.filter(function (x) { return x.id !== id; });
       save(state); renderGoals(); renderHome(); showNotice("Goal removed.");
     }, "Remove");
+  } else if (kind === "poll") {
+    const p = (state.polls || []).find(function (x) { return x.id === id; });
+    if (!p || !canEditItem(p.by)) return deny();
+    showConfirm("Remove the poll “" + p.question + "”? Its votes go with it, and the poll post is removed from Chat.", function () {
+      state.polls = state.polls.filter(function (x) { return x.id !== id; });
+      state.messages = state.messages.filter(function (m) { return m.pollId !== id; });
+      save(state); renderChat(); renderHome(); showNotice("Poll removed.");
+    }, "Remove");
   } else if (kind === "checkin") {
     const c = (state.checkins || []).find(function (x) { return x.id === id; });
     if (!c || !canEditItem(c.who)) return deny();
@@ -3003,10 +3209,36 @@ document.addEventListener("click", function (e) {
     return;
   }
   // Moderate: remove a chat message or a Story (Admin/Adult only).
+  // Removing a poll post takes its poll (and votes) with it.
   if (t.matches("[data-delete-msg]")) {
     if (!can("manage")) return deny();
+    const removed = state.messages[Number(t.dataset.deleteMsg)];
     state.messages.splice(Number(t.dataset.deleteMsg), 1);
+    if (removed && removed.pollId) {
+      state.polls = (state.polls || []).filter(function (p) { return p.id !== removed.pollId; });
+    }
     save(state); renderChat(); renderHome();
+    return;
+  }
+  // Polls: vote (open to everyone), close, delete.
+  if (t.matches("[data-vote-poll]")) {
+    voteInPoll(Number(t.dataset.votePoll), Number(t.dataset.voteOption));
+    return;
+  }
+  if (t.matches("[data-close-poll]")) {
+    closePoll(Number(t.dataset.closePoll));
+    return;
+  }
+  if (t.matches("[data-delete-poll]")) { deleteItem("poll", Number(t.dataset.deletePoll)); return; }
+  // Composer poll options: remove one option row (at least 2 stay).
+  if (t.matches("[data-poll-remove-option]")) {
+    const row = t.closest ? t.closest(".poll-option-row") : null;
+    if (row) {
+      row.hidden = true;
+      const inp = row.querySelector ? row.querySelector("input") : null;
+      if (inp) inp.value = "";
+      updatePollOptionsUI();
+    }
     return;
   }
   if (t.matches("[data-delete-story]")) {
@@ -3352,18 +3584,26 @@ let composerVideoDuration = null; // seconds, checked when a video is picked
 // available (see STORAGE_ENABLED above). While it is off, the two
 // buttons are hidden and a plain note says why, so the composer
 // never offers a button that silently posts text-only instead.
+// The Poll choice is not a media choice: it is shown whenever this
+// person's role can post polls (same permission as posting a
+// request — Child/Viewer is off by default unless the Host allows
+// it), and hidden with no dead button otherwise.
 function updateComposerMedia() {
   const available = storageAvailable();
+  const pollAllowed = can("requests");
   document.querySelectorAll("[data-composer-type]").forEach(function (b) {
-    if (b.dataset.composerType === "text") return;
-    b.hidden = !available;
+    if (b.dataset.composerType === "photo" || b.dataset.composerType === "video") b.hidden = !available;
+    if (b.dataset.composerType === "poll") b.hidden = !pollAllowed;
   });
   const note = document.getElementById("composerMediaNote");
   if (note) note.hidden = available;
 }
 
 function openComposer() {
-  if (!can("story")) return deny("Only selected members can start new posts in this circle — but you can still reply and react. Ask the Host if you need it changed.");
+  // The composer is the way in for Stories and for Polls. Either
+  // permission opens it; the Poll choice itself is hidden when this
+  // person's role can't post polls (see updateComposerMedia).
+  if (!can("story") && !can("requests")) return deny("Only selected members can start new posts in this circle — but you can still reply and react. Ask the Host if you need it changed.");
   const ov = document.getElementById("composerOverlay");
   if (!ov) return;
   setComposerType("text");
@@ -3390,10 +3630,18 @@ function closeComposer() {
   const msg = document.getElementById("composerMsg");
   if (msg) msg.textContent = "";
   composerVideoDuration = null;
+  // Poll fields start fresh every time the composer closes.
+  resetPollOptionRows();
+  const pq = document.getElementById("composerPollQuestion");
+  if (pq) pq.value = "";
 }
 function setComposerType(t) {
-  if (t !== "text" && !storageAvailable()) {
+  if ((t === "photo" || t === "video") && !storageAvailable()) {
     showNotice("Photos and videos need Storage turned on — ask the Host to turn it on. You can post text for now.");
+    t = "text";
+  }
+  if (t === "poll" && !can("requests")) {
+    showNotice("Your role in this circle can't post polls yet. Ask the Host if you need it changed.");
     t = "text";
   }
   composerType = t;
@@ -3404,6 +3652,16 @@ function setComposerType(t) {
   const videoWrap = document.getElementById("composerVideoWrap");
   if (photoWrap) photoWrap.hidden = t !== "photo";
   if (videoWrap) videoWrap.hidden = t !== "video";
+  // A poll has its own fields (question + options) instead of the
+  // Story text box, and it posts to Chat, not to Stories.
+  const textWrap = document.getElementById("composerTextWrap");
+  if (textWrap) textWrap.hidden = t === "poll";
+  const pollWrap = document.getElementById("composerPollWrap");
+  if (pollWrap) pollWrap.hidden = t !== "poll";
+  const hint = document.getElementById("composerHint");
+  if (hint) hint.textContent = t === "poll"
+    ? "Posts a poll to Chat, for this circle only."
+    : "Posts to Stories, for this circle only.";
 }
 function videoExt(name) {
   const m = String(name || "").match(/\.(mp4|webm|mov|m4v)$/i);
@@ -3420,9 +3678,38 @@ document.getElementById("editOverlay").addEventListener("click", function (e) {
   if (e.target === e.currentTarget) closeEdit();
 });
 document.getElementById("composerPostBtn").addEventListener("click", function () {
-  if (!can("story")) return deny("Only selected members can start new posts in this circle — but you can still reply and react. Ask the Host if you need it changed.");
   const msg = document.getElementById("composerMsg");
   function fail(text) { if (msg) msg.textContent = text; }
+  // Poll: asked in the composer, posted to Chat as a poll post.
+  if (composerType === "poll") {
+    const question = (document.getElementById("composerPollQuestion").value || "").trim();
+    const labels = pollOptionRows().filter(function (r) { return !r.hidden; })
+      .map(function (r) { const inp = r.querySelector ? r.querySelector("input") : null; return inp ? inp.value.trim() : ""; })
+      .filter(Boolean);
+    const poll = createPoll(question, labels);
+    if (!poll) {
+      // createPoll already explained why in the app notice; mirror
+      // it under the composer fields too, so it is seen here.
+      const appNote = document.getElementById("notice");
+      if (msg && appNote && appNote.textContent) msg.textContent = appNote.textContent;
+      return;
+    }
+    state.messages.push({
+      id: state.nextId++,
+      who: myDisplayName(),
+      text: "",
+      at: Date.now(),
+      likes: [],
+      replyTo: null,
+      pollId: poll.id
+    });
+    logActivity("poll", "New poll: " + poll.question);
+    save(state);
+    renderAll();
+    closeComposer();
+    return;
+  }
+  if (!can("story")) return deny("Only selected members can start new posts in this circle — but you can still reply and react. Ask the Host if you need it changed.");
   const text = (document.getElementById("composerText").value || "").trim();
   const photoInput = document.getElementById("composerPhoto");
   const videoInput = document.getElementById("composerVideo");

@@ -354,7 +354,7 @@
       <!-- 4. CHAT -->
       <section id="tab-chat" class="tab">
         <h2>Circle chat</h2>
-        <p class="hint">Chat for this circle only.</p>
+        <p class="hint">Chat for this circle only — polls appear here too.</p>
         <div class="actions">
           <button type="button" class="primary" data-open-composer>Create a post</button>
           <span class="small">Posts to Stories — a few words for now.</span>
@@ -369,7 +369,7 @@
         <p id="chatNote" class="small"></p>
       </section>
 
-      <!-- 5. STORIES -->
+      <!-- 6. STORIES -->
       <section id="tab-stories" class="tab">
         <h2>Stories</h2>
         <p class="hint">Casual updates to the circle — a few words for now.</p>
@@ -380,7 +380,7 @@
         <div id="stories"></div>
       </section>
 
-      <!-- 6. CHECK-INS -->
+      <!-- 7. CHECK-INS -->
       <section id="tab-checkins" class="tab">
         <h2>Check-ins</h2>
         <p class="hint">Location as a check-in — “I’m at…” — not 24/7 tracking.</p>
@@ -395,7 +395,7 @@
         <p id="checkinLocNote" class="small" hidden></p>
       </section>
 
-      <!-- 7. MONEY -->
+      <!-- 8. MONEY -->
       <section id="tab-money" class="tab">
         <h2>Money log</h2>
         <p class="hint">No bank accounts, no card details — pay each other however you already do. Circall only keeps the record, so everyone can see who owes whom.</p>
@@ -469,7 +469,7 @@
         <p id="moneyNote" class="small"></p>
       </section>
 
-      <!-- 8. GOALS -->
+      <!-- 9. GOALS -->
       <section id="tab-goals" class="tab">
         <h2>Goals</h2>
         <p class="hint">Things the circle hopes to achieve, together.</p>
@@ -488,19 +488,21 @@
       </section>
     </main>
 
-    <!-- Create composer: one place to post a Story — text for now.
-         Photos and videos come back when Storage is turned on (see
-         STORAGE_ENABLED in app.js) — the buttons are hidden until then,
-         so nobody taps a button that silently fails. -->
+    <!-- Create composer: one place to post — a Story (text, picture,
+         video) or a Poll, which goes to Chat. Photos and videos come
+         back when Storage is turned on (see STORAGE_ENABLED in
+         app.js) — the buttons are hidden until then, so nobody taps
+         a button that silently fails. -->
     <div id="composerOverlay" class="composer-overlay" hidden>
       <div class="card composer-card" role="dialog" aria-label="Create a post">
         <h3>Create a post</h3>
-        <p class="hint">Posts to Stories, for this circle only.</p>
+        <p class="hint" id="composerHint">Posts to Stories, for this circle only.</p>
         <p id="composerMediaNote" class="small" hidden>Photos and videos need Storage turned on — ask the Host to turn it on. Text posts work as usual.</p>
         <div class="chip-row" id="composerTypeRow">
           <button type="button" class="chip composer-type active" data-composer-type="text">Text</button>
           <button type="button" class="chip composer-type" data-composer-type="photo">Picture</button>
           <button type="button" class="chip composer-type" data-composer-type="video">Video</button>
+          <button type="button" class="chip composer-type" data-composer-type="poll">Poll</button>
         </div>
         <div id="composerTextWrap">
           <label class="small" for="composerText">A few words</label>
@@ -517,6 +519,20 @@
           <input id="composerVideo" type="file" accept="video/*">
           <video id="composerVideoPreview" class="story-video-preview" controls hidden></video>
           <p class="small">Short clips only — up to 60 seconds and 50 MB. Videos are only seen by this circle.</p>
+        </div>
+        <div id="composerPollWrap" hidden>
+          <label class="small" for="composerPollQuestion">Question</label>
+          <input id="composerPollQuestion" type="text" placeholder="Question, e.g. What night works for dinner?">
+          <div id="composerPollOptions">
+            <div class="poll-option-row"><input class="poll-option" type="text" placeholder="Option 1" aria-label="Option 1"> <button type="button" class="small-btn secondary" data-poll-remove-option hidden>Remove</button></div>
+            <div class="poll-option-row"><input class="poll-option" type="text" placeholder="Option 2" aria-label="Option 2"> <button type="button" class="small-btn secondary" data-poll-remove-option hidden>Remove</button></div>
+            <div class="poll-option-row" hidden><input class="poll-option" type="text" placeholder="Option 3" aria-label="Option 3"> <button type="button" class="small-btn secondary" data-poll-remove-option hidden>Remove</button></div>
+            <div class="poll-option-row" hidden><input class="poll-option" type="text" placeholder="Option 4" aria-label="Option 4"> <button type="button" class="small-btn secondary" data-poll-remove-option hidden>Remove</button></div>
+            <div class="poll-option-row" hidden><input class="poll-option" type="text" placeholder="Option 5" aria-label="Option 5"> <button type="button" class="small-btn secondary" data-poll-remove-option hidden>Remove</button></div>
+            <div class="poll-option-row" hidden><input class="poll-option" type="text" placeholder="Option 6" aria-label="Option 6"> <button type="button" class="small-btn secondary" data-poll-remove-option hidden>Remove</button></div>
+          </div>
+          <button type="button" id="composerPollAddOptionBtn" class="secondary">Add another option</button>
+          <p class="small">Everyone in the circle can vote, and change their vote while the poll is open. The poll shows up in Chat.</p>
         </div>
         <p id="composerMsg" class="small"></p>
         <div class="actions">
