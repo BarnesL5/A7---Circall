@@ -1,33 +1,41 @@
 rules_version = '2';
 
-// Circall — Storage rules (v2 Phase 2: photo Stories)
+// Circall — Storage rules (v2 Phase 2: photo Stories; tab cleanup: video Stories)
 // ----------------------------------------------------
 // What this file is:
-//   The rules for photo uploads in Firebase Storage. Photos live under
-//   circles/{circleId}/stories/... — one photo per Story.
+//   The rules for photo and video uploads in Firebase Storage.
+//   Photos live under circles/{circleId}/stories/... — one photo per
+//   Story. Short video clips live under circles/{circleId}/videos/...
 //
 // What these rules do:
-//   - Only members of a circle can read or upload its photos. The rule
-//     checks membership by reading the circle document in Firestore
-//     (the same member list the Firestore rules use).
-//   - Only the people who run a circle can delete a photo (moderation).
-//   - Uploads must be images and under 5 MB.
+//   - Only members of a circle can read or upload its photos and
+//     videos. The rule checks membership by reading the circle
+//     document in Firestore (the same member list the Firestore
+//     rules use).
+//   - Only the people who run a circle can delete a photo or video
+//     (moderation).
+//   - Uploads must be images under 5 MB, or videos under 50 MB.
 //   - Everything else is denied.
 //
 // Known limits, stated plainly:
 //   - The membership check reads Firestore from Storage rules. If that
 //     cross-service check ever causes trouble, the fallback is a
 //     signed-in-only rule (request.auth != null) — weaker, but it keeps
-//     photos working while the membership check is fixed.
+//     photos and videos working while the membership check is fixed.
 //   - As with Firestore, the fine-grained role limits (for example, a
 //     viewer posting a photo) are enforced in the app code, not here.
+//   - Rule fix in the tab cleanup: the old photo rule matched
+//     /circles/{circleId}/{fileName}, where {fileName} only matches
+//     one path segment — it did not match the real photo path
+//     circles/{circleId}/stories/{id}.jpg, so photo reads and writes
+//     could have been blocked. The rules below match the real paths.
 //
 // How to publish these rules:
 //   1. In Firebase Console, go to Build > Storage. If Storage is not
 //      set up yet, click "Get started" (start in test mode, then
 //      replace the rules with this file — test-mode rules are open).
 //   2. Open the "Rules" tab, paste the contents of this file, and
-//      click Publish.
+//      click Publish. Republish after any change to this file.
 //   Or with the Firebase CLI: "firebase deploy --only storage".
 service firebase.storage {
   match /b/{bucket}/o {
@@ -47,11 +55,21 @@ service firebase.storage {
     }
 
     // One photo per Story, under its circle.
-    match /circles/{circleId}/{fileName} {
+    match /circles/{circleId}/stories/{fileName} {
       allow read: if isMember(circleId);
       allow create: if isMember(circleId)
         && request.resource.size < 5 * 1024 * 1024
         && request.resource.contentType.matches('image/.*');
+      allow update: if false;
+      allow delete: if isAdmin(circleId);
+    }
+
+    // One short video clip per Story, under its circle.
+    match /circles/{circleId}/videos/{fileName} {
+      allow read: if isMember(circleId);
+      allow create: if isMember(circleId)
+        && request.resource.size < 50 * 1024 * 1024
+        && request.resource.contentType.matches('video/.*');
       allow update: if false;
       allow delete: if isAdmin(circleId);
     }

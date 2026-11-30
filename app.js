@@ -1201,7 +1201,7 @@ function renderHome() {
     } else {
       const items = [];
       state.messages.slice(-3).reverse().forEach(function (m) { items.push({ label: "Chat", text: memberDisplayName({ name: m.who }) + ": " + m.text }); });
-      state.stories.slice(-3).reverse().forEach(function (s) { items.push({ label: "Story", text: memberDisplayName({ name: s.who }) + ": " + s.text }); });
+      state.stories.slice(-3).reverse().forEach(function (s) { items.push({ label: "Story", text: memberDisplayName({ name: s.who }) + ": " + (s.text || (s.videoURL ? "shared a video" : s.photoURL ? "shared a photo" : "")) }); });
       state.helpRequests.slice(-3).reverse().forEach(function (r) { items.push({ label: "Request", text: r.title + " — for " + r.who }); });
       state.checkins.slice(-3).reverse().forEach(function (c) { items.push({ label: "Check-in", text: memberDisplayName({ name: c.who }) + " is at " + c.where }); });
       state.money.slice(-3).reverse().forEach(function (m) { items.push({ label: "Money", text: m.what + " — " + money(m.amount) + " paid by " + m.paidBy }); });
@@ -1438,21 +1438,33 @@ function renderChat() {
 }
 
 function renderCheckins() {
-  const canMod = can("manage");
   document.getElementById("checkins").innerHTML = state.checkins.length
     ? state.checkins.map(function (c) {
         return '<div class="card"><strong>' + esc(c.who) + '</strong> is at ' + esc(c.where) +
           ' <span class="small">(' + esc(c.when) + ')</span></div>';
       }).join("")
     : "<p>No check-ins yet — let the circle know where you are.</p>";
-  document.getElementById("stories").innerHTML = state.stories.length
+}
+
+// Stories live on their own tab now, next to Chat. A Story can be
+// text, a photo, or a short video — old text/photo Stories keep working.
+function renderStories() {
+  const canMod = can("manage");
+  const el = document.getElementById("stories");
+  if (!el) return;
+  el.innerHTML = state.stories.length
     ? state.stories.map(function (s, i) {
-        return '<div class="card"><strong>' + esc(s.who) + '</strong>' +
-          (s.photoURL ? '<p><img class="story-photo" src="' + esc(s.photoURL) + '" alt="Photo shared with the circle"></p>' : "") +
+        let media = "";
+        if (s.videoURL) {
+          media = '<p><video class="story-video" src="' + esc(s.videoURL) + '" controls preload="metadata"></video></p>';
+        } else if (s.photoURL) {
+          media = '<p><img class="story-photo" src="' + esc(s.photoURL) + '" alt="Photo shared with the circle"></p>';
+        }
+        return '<div class="card"><strong>' + esc(s.who) + '</strong>' + media +
           (s.text ? '<p>' + esc(s.text) + '</p>' : "") +
           (canMod ? '<p><button type="button" class="small-btn secondary" data-delete-story="' + i + '">Remove</button></p>' : "") + '</div>';
       }).join("")
-    : "<p>No Stories yet — share a quick update below.</p>";
+    : "<p>No Stories yet — tap “Create a post” above to share your first one.</p>";
 }
 
 function moneyMonthOf(m) {
@@ -1525,7 +1537,13 @@ function applyPermissions() {
   gate("moneyForm", "moneyNote", can("post"));
   gate("goalForm", "goalNote", can("post"));
   gate("availExceptionForm", "availPermNote", can("availability"), can("availability") ? "" : "Your role in this circle can't set availability. Ask someone who runs the circle if you need it changed.");
-  gate("storyForm", "storyNote", can("story"), can("story") ? "" : "Your role in this circle can't post Stories. Ask someone who runs the circle if you need it changed.");
+  // Stories are posted through the "Create a post" composer only —
+  // there is no bare text box sitting on the Stories tab. Grey the
+  // Create buttons out when this role can't post Stories.
+  const storyAllowed = can("story");
+  document.querySelectorAll("[data-open-composer]").forEach(function (b) { b.disabled = !storyAllowed; });
+  const storyNoteEl = document.getElementById("storyNote");
+  if (storyNoteEl) storyNoteEl.textContent = storyAllowed ? "" : "Your role in this circle can't post Stories. Ask someone who runs the circle if you need it changed.";
   gate("checkinForm", null, can("post"));
 }
 
@@ -1537,6 +1555,7 @@ function renderAll() {
   renderHelp();
   renderChat();
   renderCheckins();
+  renderStories();
   renderMoney();
   renderGoals();
   applyPermissions();
@@ -1555,6 +1574,9 @@ document.querySelectorAll(".tabs button").forEach(function (btn) {
 // --- Member actions: remove, change role, toggles, moderation ---
 document.addEventListener("click", function (e) {
   const t = e.target;
+
+  if (t.matches("[data-open-composer]")) { openComposer(); return; }
+  if (t.matches("[data-composer-type]")) { setComposerType(t.dataset.composerType); return; }
 
   if (t.matches("[data-approve-join]")) { approveJoinRequest(t.dataset.approveJoin); return; }
   if (t.matches("[data-decline-join]")) { declineJoinRequest(t.dataset.declineJoin); return; }
@@ -1629,9 +1651,12 @@ document.addEventListener("click", function (e) {
   if (t.matches("[data-delete-story]")) {
     if (!can("manage")) return deny();
     const st = state.stories[Number(t.dataset.deleteStory)];
-    if (st && st.photoPath && storage) { try { storage.ref(st.photoPath).delete().catch(function () { /* already gone */ }); } catch (e) { /* ignore */ } }
+    if (st && storage) {
+      if (st.photoPath) { try { storage.ref(st.photoPath).delete().catch(function () { /* already gone */ }); } catch (e) { /* ignore */ } }
+      if (st.videoPath) { try { storage.ref(st.videoPath).delete().catch(function () { /* already gone */ }); } catch (e) { /* ignore */ } }
+    }
     state.stories.splice(Number(t.dataset.deleteStory), 1);
-    save(state); renderCheckins(); renderHome();
+    save(state); renderStories(); renderHome();
     return;
   }
   // Find a help part by id, across all requests
@@ -1693,13 +1718,37 @@ document.addEventListener("change", function (e) {
     return;
   }
   if (t.id === "digestPref") { setDigestPref(t.value); renderDigest(); return; }
-  if (t.id === "storyPhoto") {
-    const prev = document.getElementById("storyPhotoPreview");
+  if (t.id === "composerPhoto") {
+    const prev = document.getElementById("composerPhotoPreview");
     const file = t.files && t.files[0];
     if (prev) {
       if (file) { prev.src = URL.createObjectURL(file); prev.hidden = false; }
       else { prev.hidden = true; prev.src = ""; }
     }
+    return;
+  }
+  if (t.id === "composerVideo") {
+    const prev = document.getElementById("composerVideoPreview");
+    const msg = document.getElementById("composerMsg");
+    const file = t.files && t.files[0];
+    composerVideoDuration = null;
+    if (!file) {
+      if (prev) { prev.hidden = true; prev.removeAttribute("src"); }
+      return;
+    }
+    if (prev) { prev.src = URL.createObjectURL(file); prev.hidden = false; }
+    // Short clips only: check the length once the file's details load.
+    try {
+      const v = document.createElement("video");
+      v.preload = "metadata";
+      v.onloadedmetadata = function () {
+        composerVideoDuration = v.duration;
+        if (v.duration > 60 && msg) msg.textContent = "That clip is " + Math.round(v.duration) + " seconds — please pick one under 60 seconds.";
+        URL.revokeObjectURL(v.src);
+      };
+      v.onerror = function () { composerVideoDuration = null; };
+      v.src = URL.createObjectURL(file);
+    } catch (err) { composerVideoDuration = null; }
     return;
   }
 });
@@ -1815,58 +1864,152 @@ function resizeImage(file, maxDim, quality, cb) {
   } catch (e) { cb(null); }
 }
 
-// Stories: text, with an optional photo. Photos are shrunk in the
-// browser, then stored with the circle (shared) or kept on this device
-// (local-only). Video is not part of this version.
-document.getElementById("storyForm").addEventListener("submit", function (e) {
-  e.preventDefault();
+// --- Create composer: one place to post a Story (text, picture, video) ---
+// There is no bare Story text box on the Stories tab any more —
+// posting goes through this composer only. A few words are always
+// optional alongside a photo or video; the type buttons pick the media.
+let composerType = "text";
+let composerVideoDuration = null; // seconds, checked when a video is picked
+
+function openComposer() {
   if (!can("story")) return deny();
-  const text = document.getElementById("storyInput").value.trim();
-  const fileInput = document.getElementById("storyPhoto");
-  const file = fileInput && fileInput.files ? fileInput.files[0] : null;
-  if (!text && !file) return;
-  const story = { id: state.nextId++, who: myDisplayName(), text: text, photoURL: null, photoPath: null, at: Date.now() };
+  const ov = document.getElementById("composerOverlay");
+  if (!ov) return;
+  setComposerType("text");
+  const msg = document.getElementById("composerMsg");
+  if (msg) msg.textContent = "";
+  ov.hidden = false;
+  const t = document.getElementById("composerText");
+  if (t) t.focus();
+}
+function closeComposer() {
+  const ov = document.getElementById("composerOverlay");
+  if (ov) ov.hidden = true;
+  const text = document.getElementById("composerText");
+  if (text) text.value = "";
+  ["composerPhoto", "composerVideo"].forEach(function (id) {
+    const input = document.getElementById(id);
+    if (input) input.value = "";
+  });
+  ["composerPhotoPreview", "composerVideoPreview"].forEach(function (id) {
+    const prev = document.getElementById(id);
+    if (prev) { prev.hidden = true; prev.removeAttribute("src"); }
+  });
+  const msg = document.getElementById("composerMsg");
+  if (msg) msg.textContent = "";
+  composerVideoDuration = null;
+}
+function setComposerType(t) {
+  composerType = t;
+  document.querySelectorAll(".composer-type").forEach(function (b) {
+    b.classList.toggle("active", b.dataset.composerType === t);
+  });
+  const photoWrap = document.getElementById("composerPhotoWrap");
+  const videoWrap = document.getElementById("composerVideoWrap");
+  if (photoWrap) photoWrap.hidden = t !== "photo";
+  if (videoWrap) videoWrap.hidden = t !== "video";
+}
+function videoExt(name) {
+  const m = String(name || "").match(/\.(mp4|webm|mov|m4v)$/i);
+  return m ? "." + m[1].toLowerCase() : ".mp4";
+}
+
+document.getElementById("composerCancelBtn").addEventListener("click", closeComposer);
+document.getElementById("composerOverlay").addEventListener("click", function (e) {
+  if (e.target === e.currentTarget) closeComposer();
+});
+document.getElementById("composerPostBtn").addEventListener("click", function () {
+  if (!can("story")) return deny();
+  const msg = document.getElementById("composerMsg");
+  function fail(text) { if (msg) msg.textContent = text; }
+  const text = (document.getElementById("composerText").value || "").trim();
+  const photoInput = document.getElementById("composerPhoto");
+  const videoInput = document.getElementById("composerVideo");
+  const photoFile = composerType === "photo" && photoInput && photoInput.files ? photoInput.files[0] : null;
+  const videoFile = composerType === "video" && videoInput && videoInput.files ? videoInput.files[0] : null;
+  if (!text && !photoFile && !videoFile) { fail("Write a few words, or pick a photo or a video."); return; }
+  if (composerType === "photo" && !photoFile && !text) { fail("Pick a photo, or add a few words."); return; }
+  if (composerType === "video" && !videoFile && !text) { fail("Pick a video, or add a few words."); return; }
+  if (photoFile) {
+    if (photoFile.size > 5 * 1024 * 1024) { fail("That photo is bigger than 5 MB. Please pick a smaller one."); return; }
+    if (photoFile.type && photoFile.type.indexOf("image/") !== 0) { fail("Please pick a photo file."); return; }
+  }
+  if (videoFile) {
+    if (videoFile.size > 50 * 1024 * 1024) { fail("That video is bigger than 50 MB. Please pick a shorter one."); return; }
+    if (videoFile.type && videoFile.type.indexOf("video/") !== 0) { fail("Please pick a video file."); return; }
+    if (composerVideoDuration !== null && composerVideoDuration > 60) { fail("That clip is longer than 60 seconds. Please pick a shorter one."); return; }
+  }
+  const story = { id: state.nextId++, who: myDisplayName(), text: text, photoURL: null, photoPath: null, videoURL: null, videoPath: null, mediaType: composerType, at: Date.now() };
   function finish() {
     state.stories.push(story);
-    logActivity("story", story.photoURL ? myDisplayName() + " shared a photo" : myDisplayName() + ": " + text);
+    logActivity("story", story.videoURL ? myDisplayName() + " shared a video" : story.photoURL ? myDisplayName() + " shared a photo" : myDisplayName() + ": " + text);
     save(state);
     renderAll();
-    e.target.reset();
-    const prev = document.getElementById("storyPhotoPreview");
-    if (prev) { prev.hidden = true; prev.src = ""; }
+    closeComposer();
   }
-  if (!file) return finish();
-  if (file.size > 5 * 1024 * 1024) { showNotice("That photo is bigger than 5 MB. Please pick a smaller one."); return; }
-  if (file.type && file.type.indexOf("image/") !== 0) { showNotice("Please pick a photo file."); return; }
-  resizeImage(file, 1200, 0.8, function (blob) {
-    if (!blob) { showNotice("That photo couldn't be added, so your update was posted as text."); return finish(); }
+  // Photo: shrink in the browser, then store with the circle (shared)
+  // or keep on this device (local-only), as before.
+  if (photoFile) {
+    resizeImage(photoFile, 1200, 0.8, function (blob) {
+      if (!blob) { showNotice("That photo couldn't be added, so your update was posted as text."); return finish(); }
+      if (sharedMode && storage && circleDocId) {
+        const path = "circles/" + circleDocId + "/stories/" + story.id + ".jpg";
+        storage.ref(path).put(blob).then(function () {
+          return storage.ref(path).getDownloadURL();
+        }).then(function (url) {
+          story.photoURL = url;
+          story.photoPath = path;
+          finish();
+        }).catch(function (err) {
+          console.error("Photo upload failed:", err);
+          showNotice("The photo couldn't be added, so your update was posted as text.");
+          finish();
+        });
+      } else {
+        const reader = new FileReader();
+        reader.onload = function () {
+          if (String(reader.result).length > 500000) {
+            showNotice("That photo is too big to keep on this device, so your update was posted as text.");
+          } else {
+            story.photoURL = String(reader.result);
+          }
+          finish();
+        };
+        reader.onerror = function () { finish(); };
+        reader.readAsDataURL(blob);
+      }
+    });
+    return;
+  }
+  // Video: short clips, stored with the circle (shared) or kept on
+  // this device if small enough (local-only).
+  if (videoFile) {
     if (sharedMode && storage && circleDocId) {
-      const path = "circles/" + circleDocId + "/stories/" + story.id + ".jpg";
-      storage.ref(path).put(blob).then(function () {
+      const path = "circles/" + circleDocId + "/videos/" + story.id + videoExt(videoFile.name);
+      storage.ref(path).put(videoFile).then(function () {
         return storage.ref(path).getDownloadURL();
       }).then(function (url) {
-        story.photoURL = url;
-        story.photoPath = path;
+        story.videoURL = url;
+        story.videoPath = path;
         finish();
       }).catch(function (err) {
-        console.error("Photo upload failed:", err);
-        showNotice("The photo couldn't be added, so your update was posted as text.");
+        console.error("Video upload failed:", err);
+        showNotice("The video couldn't be added, so your update was posted as text.");
         finish();
       });
     } else {
+      if (videoFile.size > 8 * 1024 * 1024) {
+        showNotice("That video is too big to keep on this device, so your update was posted as text.");
+        return finish();
+      }
       const reader = new FileReader();
-      reader.onload = function () {
-        if (String(reader.result).length > 500000) {
-          showNotice("That photo is too big to keep on this device, so your update was posted as text.");
-        } else {
-          story.photoURL = String(reader.result);
-        }
-        finish();
-      };
+      reader.onload = function () { story.videoURL = String(reader.result); finish(); };
       reader.onerror = function () { finish(); };
-      reader.readAsDataURL(blob);
+      reader.readAsDataURL(videoFile);
     }
-  });
+    return;
+  }
+  finish();
 });
 
 onSubmit("moneyForm", function () {
@@ -2033,7 +2176,7 @@ document.addEventListener("click", function (e) {
   menu.hidden = true;
 });
 document.addEventListener("keydown", function (e) {
-  if (e.key === "Escape") { const menu = document.getElementById("profileMenu"); if (menu) menu.hidden = true; }
+  if (e.key === "Escape") { const menu = document.getElementById("profileMenu"); if (menu) menu.hidden = true; closeComposer(); }
 });
 document.getElementById("shareInviteBtn").addEventListener("click", function () {
   const link = inviteLink();

@@ -23,7 +23,9 @@ working toward.
 - **What’s new** — a bell in the header shows what needs you: new requests, parts claimed or finished, chat messages, money entries, Stories, and join requests waiting for approval. You can mark all read, and mute one circle without leaving it.
 - **Your summary** — on the Home tab, a summary of the last day or last 7 days, and a choice of how often you want one: just in the app, daily, weekly, or off. The summary lives in the app for now — emailed summaries come later (see “For the builder”).
 - **Calendar-style availability** — set your usual week (Morning / Afternoon / Evening, Mon–Sun, Free / Busy / not set), plus one-off changes like a day off or a late shift. The circle view shows who’s free when at a glance. Requests can suggest a time when at least two members are free. Older typed availability notes are kept, under “Notes from before” — nothing was deleted.
-- **Photo Stories** — Stories can include a photo as well as text. Photos are shrunk in the browser before they’re saved, must be under 5 MB, and are only seen by members of the circle. Admins/Adults can remove a Story. Video is still planned for later.
+- **Photo Stories** — Stories can include a photo as well as text. Photos are shrunk in the browser before they’re saved, must be under 5 MB, and are only seen by members of the circle. Admins/Adults can remove a Story.
+- **Video Stories (tab cleanup)** — Stories can also include a short video clip: up to 60 seconds and 50 MB, posted through the same “Create a post” composer as text and photos. Videos are stored in Firebase Storage under `circles/{circleId}/videos/...`, only members can watch them, and Admins/Adults can remove them. The `storage.rules` file covers both photos and videos — republish it in the Console after this change (see “Photos and videos” below).
+- **Separate Stories and Check-ins tabs, with a Create composer** — Stories has its own tab, right after Chat, and Check-ins has its own tab after that. The tab order is Home, Circle, Availability, Request Board, Chat, Stories, Check-ins, Money, Goals. There is no bare Story text box sitting on the page any more: posting a Story goes through a “Create a post” button (in the header, on the Stories tab, and on the Chat tab) that opens a composer where you pick Text, Picture, or Video first, then add your words and/or media. Existing text and photo Stories keep working, and video Stories play in the list and in the Home feed.
 - **Finding things again** — search chat and requests by word, filter the Request Board by Open / Claimed / Done, filter money by person or month, and a Home activity feed that answers “what did I miss?” newest first.
 - **Only the Host changes roles** — only the person who made the circle (the Host) can change someone else’s role or permission settings, or pass the circle on. Everyone can still change their own sharing choices (location / schedule / money) and their own display name. Admins and Adults/Leaders can still invite people, approve join requests, remove members, and remove chat messages and Stories — but they can no longer change roles.
 
@@ -53,9 +55,10 @@ working toward.
   running it. Only an Admin can delete a shared circle.
 - **Home tab** — an at-a-glance view: open request parts, money spent,
   members, goals, and the latest activity.
-- The v1 tabs are still there: Availability, Request Board, Chat,
-  Check-ins + Stories (text updates for now), Money (simple shared log
-  and even split, no bank connections), Goals.
+- The tabs are: Home, Circle, Availability, Request Board, Chat,
+  Stories, Check-ins, Money, Goals. Stories and Check-ins are
+  separate tabs (Stories sits next to Chat); Stories are posted
+  through the “Create a post” composer, not a text box on the page.
 
 There is **no sample family** in this version. The app starts empty:
 you create your own circle first, then add your own members and content.
@@ -182,19 +185,24 @@ calling this production-secure — joining needs a live code.
    falls back to **On this device only** (localStorage) and says so
    in the header.
 
-**Photos (Phase 2) — set up Storage once, in the Console:**
+**Photos and videos (Phase 2 + tab cleanup) — set up Storage once, in the Console:**
 
 1. In Firebase Console, go to **Build → Storage** and click
    **Get started** if Storage isn’t set up yet.
 2. Open the **Rules** tab, paste the contents of `storage.rules`
    from this folder, and click **Publish**. (Start in test mode if
    it asks, then replace the rules with this file — test-mode rules
-   are open to anyone, so don’t leave them in place.)
-3. Photos are stored under `circles/{circleId}/stories/...`, only
-   members of that circle can read or upload them, and only the
-   people who run the circle can delete them. Uploads must be images
-   under 5 MB. If a photo can’t be saved, the Story is still posted
-   as text.
+   are open to anyone, so don’t leave them in place.) **Republish
+   after the tab cleanup** — the rules changed: photo and video paths
+   are now matched properly (`stories/...` and `videos/...` under
+   each circle), and videos are allowed.
+3. Photos are stored under `circles/{circleId}/stories/...`, videos
+   under `circles/{circleId}/videos/...`; only members of that
+   circle can read or upload them, and only the people who run the
+   circle can delete them. Photo uploads must be images under 5 MB;
+   video uploads must be videos under 50 MB and under 60 seconds.
+   If a photo or video can’t be saved, the Story is still posted as
+   text.
 
 No sample data is seeded — every circle starts empty.
 
@@ -272,6 +280,28 @@ The technical summary, for the person setting it up:
   “seen” and mute state and the summary preference live on the
   device (`circall-webapp-seen-v1`, `circall-webapp-muted-v1`,
   `circall-webapp-digest-v1`).
+- **Tab cleanup — Stories & Check-ins split, Create composer:**
+  tab order is Home, Circle, Availability, Request Board, Chat,
+  Stories, Check-ins, Money, Goals. The old combined
+  “Check-ins & Stories” tab and the always-visible Story text form
+  are gone: Check-ins render from `renderCheckins()`, Stories from
+  `renderStories()`, and posting a Story goes only through the
+  `composerOverlay` (`openComposer()` / `setComposerType()`), reached
+  from the header “Create a post” button or the buttons on the
+  Stories and Chat tabs. The composer offers Text / Picture / Video;
+  the text box is always there (a few words, optional next to media).
+  A Story stores `mediaType` plus `photoURL`/`photoPath` or
+  `videoURL`/`videoPath`; old Stories without `mediaType` still
+  render (photo if `photoURL` is set, otherwise text). Videos are
+  capped at 60 seconds (checked from the file’s details in the
+  browser) and 50 MB, stored at
+  `circles/{circleId}/videos/{storyId}.{mp4|webm|mov|m4v}`; local-only
+  circles keep a video on the device only if it is under 8 MB.
+  `storage.rules` now matches the real paths
+  (`circles/{id}/stories/{file}` and `circles/{id}/videos/{file}`)
+  — the old single-segment photo rule did not match the `stories/`
+  subfolder, so republish `storage.rules` in the Console after this
+  change. No Firestore rule change was needed for the tab cleanup.
 - **v1 → v2 migration:** on first load, a v1 circle is migrated in
   place — the creator becomes Admin, signed-in members keep access,
   typed names with no Google account become “not yet joined” entries

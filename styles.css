@@ -543,3 +543,80 @@ button.danger:hover { background: #fdeceb; }
   .week-cell { font-size: 0.7rem; padding: 6px 1px; }
   .week-head { font-size: 0.7rem; }
 }
+
+/* ---------- Tab cleanup: Create composer + separate Stories tab ---------- */
+
+/* Prominent "Create a post" button in the header, next to the bell. */
+.create-btn {
+  background: var(--brand);
+  color: #fff;
+  border-color: var(--brand);
+  border-radius: 999px;
+  padding: 8px 14px;
+  font-size: 0.9rem;
+  font-weight: 700;
+  flex: 0 0 auto;
+}
+.create-btn:hover { background: var(--accent-hover); }
+.create-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+
+/* Composer overlay: dimmed backdrop, card on top; bottom sheet on phones. */
+.composer-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(43, 36, 48, 0.45);
+  z-index: 60;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 48px 16px 16px;
+  overflow-y: auto;
+}
+.composer-card {
+  width: 100%;
+  max-width: 520px;
+  margin: 0;
+}
+.composer-card textarea {
+  width: 100%;
+  font: inherit;
+  color: var(--ink);
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid #c9c0ab;
+  background: #fff;
+  resize: vertical;
+  margin-top: 4px;
+}
+.composer-card textarea:focus {
+  outline: none;
+  border-color: var(--brand);
+  box-shadow: 0 0 0 3px rgba(143, 46, 199, 0.18);
+}
+.composer-card label.small { display: block; margin: 10px 0 2px; font-weight: 600; }
+.composer-card input[type="file"] { width: 100%; margin-top: 4px; }
+
+/* Video in a Story, and the video preview in the composer. */
+.story-video, .story-video-preview {
+  max-width: 100%;
+  width: 100%;
+  border-radius: 12px;
+  margin-top: 6px;
+  display: block;
+  background: #1c1520;
+}
+
+@media (max-width: 640px) {
+  .composer-overlay {
+    align-items: flex-end;
+    padding: 0;
+  }
+  .composer-card {
+    max-width: none;
+    border-radius: 20px 20px 0 0;
+    padding-bottom: 28px;
+    max-height: 88vh;
+    overflow-y: auto;
+  }
+  .create-btn { padding: 8px 10px; font-size: 0.85rem; }
+}
