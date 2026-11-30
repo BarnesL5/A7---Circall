@@ -92,6 +92,19 @@ function initStorage() {
   } catch (e) { storage = null; return null; }
 }
 
+// --- Photo/video Storage: OFF for now ---
+// LaMarion chose "Skip Storage for now" (2026-11-30): the project is
+// on the Firebase Spark plan, and Cloud Storage needs the Blaze
+// pay-as-you-go plan. While this flag is false, Picture and Video
+// are hidden in the composer, so nobody taps a button that silently
+// fails and posts text-only by surprise. Flip this one flag to true
+// (and publish storage.rules in the Console) to bring them back —
+// the upload code below stays exactly as it is.
+const STORAGE_ENABLED = false;
+function storageAvailable() {
+  return STORAGE_ENABLED && typeof firebase !== "undefined" && !!firebase.storage;
+}
+
 function initAuth() {
   try {
     if (typeof firebase === "undefined" || !firebase.apps || !firebase.apps.length) {
@@ -539,6 +552,26 @@ function migrateState(s) {
   (s.checkins || []).forEach(function (c) {
     if (!c.at) { c.at = Date.now(); changed = true; }
   });
+  // Phase 4 batch 2: every item that can be edited or deleted needs
+  // a stable id. Old entries made before ids existed get one here,
+  // in the order they already sit in — nothing is reordered or lost.
+  if (!s.nextId) s.nextId = 1;
+  (s.money || []).forEach(function (m) { if (!m.id) { m.id = s.nextId++; changed = true; } });
+  (s.helpRequests || []).forEach(function (r) {
+    if (!r.id) { r.id = s.nextId++; changed = true; }
+    if (r.by === undefined) { r.by = ""; changed = true; }
+    (r.parts || []).forEach(function (p) { if (!p.id) { p.id = s.nextId++; changed = true; } });
+  });
+  (s.checkins || []).forEach(function (c) { if (!c.id) { c.id = s.nextId++; changed = true; } });
+  (s.goals || []).forEach(function (g) {
+    if (!g.id) { g.id = s.nextId++; changed = true; }
+    if (g.current === undefined || g.current === null) { g.current = 0; changed = true; }
+    if (g.target === undefined) { g.target = 1; changed = true; }
+    if (g.unit === undefined) { g.unit = ""; changed = true; }
+    if (g.dueDate === undefined) { g.dueDate = ""; changed = true; }
+    if (g.who === undefined) { g.who = ""; changed = true; }
+    if (!Array.isArray(g.undoStack)) { g.undoStack = []; changed = true; }
+  });
   // Phase 3 money: settlements and repeating expenses are new lists.
   if (!Array.isArray(s.moneySettlements)) { s.moneySettlements = []; changed = true; }
   if (!Array.isArray(s.moneyRecurring)) { s.moneyRecurring = []; changed = true; }
@@ -879,6 +912,19 @@ function memberShares(m, key) {
 function canSeeMember(m, key) {
   if (!m) return true;
   return isSelfMember(m) || memberShares(m, key);
+}
+// Who can edit or delete one item (a money entry, a request, a
+// goal, a check-in)? The person who made it can, and so can anyone
+// who runs the circle (Admin / Adult — can("manage")). That follows
+// the same rule as removing chat messages and Stories. Items made
+// before the maker was recorded have no owner, so only the people
+// who run the circle can change those.
+function isItemOwner(who) {
+  const me = myDisplayName();
+  return !!(who && me && who === me);
+}
+function canEditItem(who) {
+  return isItemOwner(who) || can("manage");
 }
 // Money entries the person using the app can see: their own, plus
 // anyone who is sharing money. Entries from names that are no longer
@@ -1463,9 +1509,9 @@ function renderDigest() {
       items.slice(0, 10).map(function (a) { return "<p>· " + esc(a.text) + "</p>"; }).join("");
   }
   card.innerHTML = "<h3>Your summary</h3>" + body +
-    '<p class="small">This summary lives in the app for now — emailed summaries come later.</p>' +
-    '<label class="small">How often do you want a summary? <select id="digestPref">' +
-    [["inapp", "Just in the app"], ["daily", "Daily"], ["weekly", "Weekly"], ["off", "Off"]].map(function (o) {
+    '<p class="small">This summary lives in the app — nothing is sent by email. Daily shows you the last day, Weekly shows you the last 7 days.</p>' +
+    '<label class="small">How often do you want a summary in the app? <select id="digestPref">' +
+    [["inapp", "Just in the app"], ["daily", "Daily — show me the last day"], ["weekly", "Weekly — show me the last 7 days"], ["off", "Off"]].map(function (o) {
       return '<option value="' + o[0] + '"' + (pref === o[0] ? " selected" : "") + '>' + o[1] + '</option>';
     }).join("") + "</select></label>";
 }
@@ -1512,7 +1558,7 @@ function renderHome() {
       '<div class="card summary-card"><p class="summary-num">' + open + '</p><p class="summary-label">Open request parts</p><p class="small">' + state.helpRequests.length + ' request' + (state.helpRequests.length === 1 ? "" : "s") + ' on the Request Board</p></div>' +
       '<div class="card summary-card"><p class="summary-num">' + money(total) + '</p><p class="summary-label">Spent so far</p><p class="small">' + moneyLine + '</p></div>' +
       '<div class="card summary-card"><p class="summary-num">' + state.members.length + '</p><p class="summary-label">Members</p><p class="small">' + state.members.filter(function (m) { return !m.pending; }).length + ' joined · ' + state.members.filter(function (m) { return m.pending; }).length + ' not yet joined</p></div>' +
-      '<div class="card summary-card"><p class="summary-num">' + state.goals.length + '</p><p class="summary-label">Goals</p><p class="small">' + state.goals.filter(function (g) { return g.current >= g.target; }).length + ' reached</p></div>';
+      '<div class="card summary-card"><p class="summary-num">' + state.goals.length + '</p><p class="summary-label">Goals</p><p class="small">' + state.goals.filter(function (g) { return g.target && g.current >= g.target; }).length + ' reached</p></div>';
   }
   const act = document.getElementById("homeActivity");
   if (act) {
@@ -1791,8 +1837,11 @@ function renderHelp() {
   });
   const el = document.getElementById("helpBoard");
   el.innerHTML = list.length ? list.map(function (r) {
+    const canEdit = canEditItem(r.by);
     return '<div class="card"><h3>' + esc(r.title) + '</h3>' +
       '<p class="small">For: ' + esc(r.who) + (r.when ? ' · Good time: ' + esc(r.when) : '') + '</p>' +
+      (canEdit ? '<p><button type="button" class="small-btn" data-edit-help="' + r.id + '">Edit</button> ' +
+        '<button type="button" class="small-btn secondary" data-delete-help="' + r.id + '">Delete</button></p>' : "") +
       r.parts.map(function (p) {
         const status = p.done ? "Done ✓" : (p.claimedBy ? "Claimed by " + esc(p.claimedBy) : "Unclaimed");
         let btns = "";
@@ -1843,8 +1892,11 @@ function renderCheckins() {
           return '<div class="card"><strong>' + esc(c.who) + "</strong> isn't sharing their location.</div>";
         }
         const when = c.at ? formatWhen(c.at) : (c.when || "");
+        const canEdit = canEditItem(c.who);
         return '<div class="card"><strong>' + esc(c.who) + '</strong> is at ' + esc(c.where) +
-          (when ? ' <span class="small">(' + esc(when) + ')</span>' : "") + '</div>';
+          (when ? ' <span class="small">(' + esc(when) + ')</span>' : "") +
+          (canEdit ? ' <button type="button" class="small-btn" data-edit-checkin="' + c.id + '">Edit</button>' +
+            ' <button type="button" class="small-btn secondary" data-delete-checkin="' + c.id + '">Delete</button>' : "") + '</div>';
       }).join("")
     : "<p>No check-ins yet — let the circle know where you are.</p>";
 }
@@ -2311,10 +2363,13 @@ function renderMoney() {
             return '<div class="card"><strong>' + esc(m.paidBy) + "</strong> isn't sharing money.</div>";
           }
           const owed = Object.keys(m.owedBy || {}).map(function (p) { return esc(p) + " " + money(m.owedBy[p]); }).join(", ");
+          const canEdit = canEditItem(m.paidBy);
           return '<div class="card"><strong>' + esc(m.what) + '</strong> — <strong>' + money(m.amount) +
             '</strong> <span class="small">paid by ' + esc(m.paidBy) + (m.category ? ' · ' + esc(m.category) : "") +
             (m.at ? ' · ' + new Date(m.at).toLocaleDateString() : "") + '</span>' +
-            (owed ? '<p class="small">Owed: ' + owed + '</p>' : "") + '</div>';
+            (owed ? '<p class="small">Owed: ' + owed + '</p>' : "") +
+            (canEdit ? '<p><button type="button" class="small-btn" data-edit-money="' + m.id + '">Edit</button> ' +
+              '<button type="button" class="small-btn secondary" data-delete-money="' + m.id + '">Delete</button></p>' : "") + '</div>';
         }).join("")
       : (state.money.length ? "<p>Nothing matches those filters.</p>" : "<p>No expenses yet — add the first one below.</p>");
   }
@@ -2376,11 +2431,25 @@ function renderMoney() {
 function renderGoals() {
   document.getElementById("goals").innerHTML = state.goals.length
     ? state.goals.map(function (g) {
-        const pct = Math.min(100, Math.round((g.current / g.target) * 100));
+        const target = Number(g.target) || 0;
+        const pct = target ? Math.min(100, Math.round((g.current / target) * 100)) : 0;
+        const unit = g.unit ? " " + esc(g.unit) : "";
+        const progress = target
+          ? g.current + " of " + target + unit + " (" + pct + "%)"
+          : g.current + unit;
+        const due = g.dueDate
+          ? '<p class="small">Target date: ' + esc(new Date(g.dueDate + "T12:00:00").toLocaleDateString()) + '</p>'
+          : "";
+        const canEdit = canEditItem(g.who);
+        const undo = (g.undoStack || []).length
+          ? ' <button type="button" class="small-btn secondary" data-goal-undo="' + g.id + '">Undo</button>'
+          : "";
         return '<div class="card"><h3>' + esc(g.title) + '</h3>' +
-          '<p>' + g.current + ' of ' + g.target + ' (' + pct + '%)</p>' +
-          '<div class="progress"><div style="width:' + pct + '%"></div></div>' +
-          '<p><button type="button" class="small-btn" data-goal-plus="' + g.id + '">+1 progress</button></p></div>';
+          '<p>' + progress + '</p>' + due +
+          (target ? '<div class="progress"><div style="width:' + pct + '%"></div></div>' : "") +
+          '<p><button type="button" class="small-btn" data-goal-plus="' + g.id + '">+1 progress</button>' + undo +
+          (canEdit ? ' <button type="button" class="small-btn" data-edit-goal="' + g.id + '">Edit</button>' +
+            ' <button type="button" class="small-btn secondary" data-delete-goal="' + g.id + '">Delete</button>' : "") + '</p></div>';
       }).join("")
     : "<p>No goals yet — add something to work toward together.</p>";
 }
@@ -2430,6 +2499,7 @@ function applyPermissions() {
     storyNoteEl.textContent = storyAllowed ? "" :
       "Only selected members can start new posts in this circle — but you can still reply and react. Ask the Host if you need it changed.";
   }
+  updateComposerMedia();
 }
 
 function renderAll() {
@@ -2444,6 +2514,212 @@ function renderAll() {
   renderMoney();
   renderGoals();
   applyPermissions();
+}
+
+// --- Edit and delete (Phase 4 batch 2) ---
+// One in-app edit card for money entries, requests, goals and
+// check-ins. Edit opens the card with the thing's current values;
+// Delete asks in the in-app confirm card first. Both check
+// canEditItem(): the person who made it, or someone who runs the
+// circle. No browser pop-ups, ever.
+let editContext = null; // { kind: "money"|"help"|"goal"|"checkin", id }
+function editField(label, inner) {
+  return '<label class="small">' + esc(label) + inner + '</label>';
+}
+function openEdit(kind, id) {
+  const ov = document.getElementById("editOverlay");
+  const titleEl = document.getElementById("editTitle");
+  const fieldsEl = document.getElementById("editFields");
+  const msgEl = document.getElementById("editMsg");
+  if (!ov || !fieldsEl) return;
+  let title = "Edit";
+  let fields = "";
+  if (kind === "money") {
+    const m = (state.money || []).find(function (x) { return x.id === id; });
+    if (!m || !canEditItem(m.paidBy)) return deny();
+    title = "Edit expense";
+    const names = moneyMemberNames(state.members);
+    const split = m.split || { type: "even", for: names };
+    const detailText = split.detail ? Object.keys(split.detail).map(function (p) { return p + ":" + split.detail[p]; }).join(", ") : "";
+    fields =
+      editField("What?", '<input id="editWhat" type="text" value="' + esc(m.what) + '">') +
+      editField("Amount ($)", '<input id="editAmount" type="number" step="0.01" min="0" value="' + Number(m.amount || 0) + '">') +
+      editField("Paid by?", '<select id="editWho">' + names.map(function (n) {
+        return '<option value="' + esc(n) + '"' + (n === m.paidBy ? " selected" : "") + '>' + esc(n) + '</option>';
+      }).join("") + '</select>') +
+      editField("Category", '<select id="editCategory">' + MONEY_CATEGORIES.map(function (c) {
+        return '<option' + (c === (m.category || "Other") ? " selected" : "") + '>' + esc(c) + '</option>';
+      }).join("") + '</select>') +
+      editField("How to split it", '<select id="editSplitType">' +
+        [["even", "Split evenly"], ["shares", "By shares"], ["percent", "By percent"], ["exact", "By exact amounts"]].map(function (o) {
+          return '<option value="' + o[0] + '"' + (split.type === o[0] ? " selected" : "") + '>' + o[1] + '</option>';
+        }).join("") + '</select>') +
+      editField("For — tick who this was for", '<span class="toggles">' + names.map(function (n) {
+        return '<label><input type="checkbox" data-edit-for="' + esc(n) + '"' + ((split.for || []).indexOf(n) >= 0 ? " checked" : "") + '> ' + esc(n) + '</label>';
+      }).join("") + '</span>') +
+      editField("Shares / percents / amounts (only when not split evenly)", '<input id="editSplitDetail" type="text" value="' + esc(detailText) + '" placeholder="Alex:2, Jordan:1">');
+  } else if (kind === "help") {
+    const r = (state.helpRequests || []).find(function (x) { return x.id === id; });
+    if (!r || !canEditItem(r.by)) return deny();
+    title = "Edit request";
+    fields =
+      editField("What do you need?", '<input id="editTitle2" type="text" value="' + esc(r.title) + '">') +
+      editField("Who needs it?", '<input id="editWho" type="text" value="' + esc(r.who) + '">') +
+      editField("Good time", '<select id="editWhen"><option value="">No time yet</option>' + bestSlots().slice(0, 5).map(function (s) {
+        const v = s.day + " " + s.slot;
+        return '<option value="' + esc(v) + '"' + (r.when === v ? " selected" : "") + '>' + esc(v) + ' — ' + s.free.length + ' free</option>';
+      }).join("") + '</select>') +
+      editField("Parts, separated by commas", '<input id="editParts" type="text" value="' + esc((r.parts || []).map(function (p) { return p.label; }).join(", ")) + '">') +
+      '<p class="small">Parts already claimed or done keep their status when the wording stays the same.</p>';
+  } else if (kind === "goal") {
+    const g = (state.goals || []).find(function (x) { return x.id === id; });
+    if (!g || !canEditItem(g.who)) return deny();
+    title = "Edit goal";
+    fields =
+      editField("Goal", '<input id="editTitle2" type="text" value="' + esc(g.title) + '">') +
+      editField("Target (number, optional)", '<input id="editTarget" type="number" min="1" value="' + (g.target ? Number(g.target) : "") + '">') +
+      editField("Unit (optional), e.g. walks", '<input id="editUnit" type="text" value="' + esc(g.unit || "") + '">') +
+      editField("Target date (optional)", '<input id="editDue" type="date" value="' + esc(g.dueDate || "") + '">');
+  } else if (kind === "checkin") {
+    const c = (state.checkins || []).find(function (x) { return x.id === id; });
+    if (!c || !canEditItem(c.who)) return deny();
+    title = "Edit check-in";
+    fields = editField("I'm at…", '<input id="editWhere" type="text" value="' + esc(c.where) + '">');
+  } else return;
+  editContext = { kind: kind, id: id };
+  if (titleEl) titleEl.textContent = title;
+  fieldsEl.innerHTML = fields;
+  if (msgEl) msgEl.textContent = "";
+  ov.hidden = false;
+}
+function closeEdit() {
+  const ov = document.getElementById("editOverlay");
+  if (ov) ov.hidden = true;
+  editContext = null;
+}
+function editFail(text) {
+  const msgEl = document.getElementById("editMsg");
+  if (msgEl) msgEl.textContent = text;
+  return false;
+}
+// Re-check a money split the same way the add-expense form does:
+// percents must add to 100, exact amounts to the total, and every
+// person needs a value. Returns the split, or null (with a note).
+function validateMoneySplit(amount, type, people, detailText) {
+  const split = { type: type, for: people };
+  if (type === "even") return split;
+  const detail = parseSplitDetail(detailText, type, people);
+  if (!detail) return null;
+  if (type === "percent") {
+    const sum = people.reduce(function (s, p) { return s + (Number(detail[p]) || 0); }, 0);
+    if (Math.abs(sum - 100) > 0.01) { editFail("Percents need to add to 100 — right now they add to " + sum + "."); return null; }
+  }
+  if (type === "exact") {
+    const sum = people.reduce(function (s, p) { return s + (Number(detail[p]) || 0); }, 0);
+    if (Math.abs(sum - amount) > 0.01) { editFail("Exact amounts need to add to " + money(amount) + " — right now they add to " + money(sum) + "."); return null; }
+  }
+  split.detail = detail;
+  return split;
+}
+function applyEdit() {
+  if (!editContext) return;
+  const kind = editContext.kind;
+  const id = editContext.id;
+  if (kind === "money") {
+    const m = (state.money || []).find(function (x) { return x.id === id; });
+    if (!m || !canEditItem(m.paidBy)) return deny();
+    const what = (document.getElementById("editWhat").value || "").trim();
+    const amount = parseFloat(document.getElementById("editAmount").value) || 0;
+    const paidBy = document.getElementById("editWho").value || m.paidBy;
+    if (!what || amount <= 0 || !paidBy) return editFail("Add what it was for, how much, and who paid.");
+    const type = document.getElementById("editSplitType").value || "even";
+    const people = [];
+    document.querySelectorAll("[data-edit-for]").forEach(function (b) { if (b.checked) people.push(b.dataset.editFor); });
+    if (!people.length) (m.split && m.split.for ? m.split.for : moneyMemberNames(state.members)).forEach(function (p) { people.push(p); });
+    if (!people.length) return editFail("Tick who this expense was for first.");
+    const split = validateMoneySplit(amount, type, people, document.getElementById("editSplitDetail").value || "");
+    if (!split) return;
+    m.what = what; m.amount = amount; m.paidBy = paidBy;
+    m.category = document.getElementById("editCategory").value || "Other";
+    m.split = split;
+    // Work the shares out again from the new amount / split — the
+    // old owedBy must not stick around, or the balances would keep
+    // the old numbers.
+    m.owedBy = null;
+    normalizeMoneyEntry(m, state.members);
+    logActivity("money", "Edited: " + what + " — " + money(amount) + " paid by " + paidBy);
+  } else if (kind === "help") {
+    const r = (state.helpRequests || []).find(function (x) { return x.id === id; });
+    if (!r || !canEditItem(r.by)) return deny();
+    const title = (document.getElementById("editTitle2").value || "").trim();
+    const who = (document.getElementById("editWho").value || "").trim();
+    const parts = (document.getElementById("editParts").value || "").split(",").map(function (s) { return s.trim(); }).filter(Boolean);
+    if (!title || !who || !parts.length) return editFail("Add what you need, who needs it, and at least one part.");
+    // Keep a part's claimed / done status when its wording is
+    // unchanged; new parts start unclaimed, removed parts go away.
+    const oldParts = r.parts || [];
+    r.title = title; r.who = who;
+    r.when = document.getElementById("editWhen").value || "";
+    r.parts = parts.map(function (label) {
+      const old = oldParts.find(function (p) { return p.label === label; });
+      return old ? old : { id: state.nextId++, label: label, claimedBy: null, done: false };
+    });
+    logActivity("help", "Edited request: " + title);
+  } else if (kind === "goal") {
+    const g = (state.goals || []).find(function (x) { return x.id === id; });
+    if (!g || !canEditItem(g.who)) return deny();
+    const title = (document.getElementById("editTitle2").value || "").trim();
+    if (!title) return editFail("Add a title for the goal.");
+    const targetRaw = (document.getElementById("editTarget").value || "").trim();
+    const target = targetRaw ? parseInt(targetRaw, 10) : null;
+    if (targetRaw && (!target || target < 1)) return editFail("The target needs to be 1 or more, or left blank.");
+    g.title = title; g.target = target;
+    g.unit = (document.getElementById("editUnit").value || "").trim();
+    g.dueDate = document.getElementById("editDue").value || "";
+    logActivity("goal", "Edited goal: " + title);
+  } else if (kind === "checkin") {
+    const c = (state.checkins || []).find(function (x) { return x.id === id; });
+    if (!c || !canEditItem(c.who)) return deny();
+    const where = (document.getElementById("editWhere").value || "").trim();
+    if (!where) return editFail("Say where you are.");
+    c.where = where;
+    logActivity("checkin", myDisplayName() + " is at " + where);
+  } else return;
+  closeEdit();
+  save(state);
+  renderAll();
+  showNotice("Saved.");
+}
+function deleteItem(kind, id) {
+  if (kind === "money") {
+    const m = (state.money || []).find(function (x) { return x.id === id; });
+    if (!m || !canEditItem(m.paidBy)) return deny();
+    showConfirm("Remove “" + m.what + "” (" + money(m.amount) + " paid by " + m.paidBy + ")? The balances will be worked out again without it.", function () {
+      state.money = state.money.filter(function (x) { return x.id !== id; });
+      save(state); renderMoney(); renderHome(); showNotice("Expense removed.");
+    }, "Remove");
+  } else if (kind === "help") {
+    const r = (state.helpRequests || []).find(function (x) { return x.id === id; });
+    if (!r || !canEditItem(r.by)) return deny();
+    showConfirm("Remove the request “" + r.title + "”? Its parts and claims go with it.", function () {
+      state.helpRequests = state.helpRequests.filter(function (x) { return x.id !== id; });
+      save(state); renderHelp(); renderHome(); showNotice("Request removed.");
+    }, "Remove");
+  } else if (kind === "goal") {
+    const g = (state.goals || []).find(function (x) { return x.id === id; });
+    if (!g || !canEditItem(g.who)) return deny();
+    showConfirm("Remove the goal “" + g.title + "”? Its progress goes with it.", function () {
+      state.goals = state.goals.filter(function (x) { return x.id !== id; });
+      save(state); renderGoals(); renderHome(); showNotice("Goal removed.");
+    }, "Remove");
+  } else if (kind === "checkin") {
+    const c = (state.checkins || []).find(function (x) { return x.id === id; });
+    if (!c || !canEditItem(c.who)) return deny();
+    showConfirm("Remove this check-in (“" + c.where + "”)?", function () {
+      state.checkins = state.checkins.filter(function (x) { return x.id !== id; });
+      save(state); renderCheckins(); renderHome(); showNotice("Check-in removed.");
+    }, "Remove");
+  }
 }
 
 // --- Tabs ---
@@ -2624,10 +2900,35 @@ document.addEventListener("click", function (e) {
     const p = findPart(t.dataset.done);
     if (p) { p.done = true; logActivity("help", myDisplayName() + " finished a part of a request"); save(state); renderHelp(); renderHome(); }
   }
+  // Edit / delete a money entry, request, goal or check-in.
+  if (t.matches("[data-edit-money]")) { openEdit("money", Number(t.dataset.editMoney)); return; }
+  if (t.matches("[data-delete-money]")) { deleteItem("money", Number(t.dataset.deleteMoney)); return; }
+  if (t.matches("[data-edit-help]")) { openEdit("help", Number(t.dataset.editHelp)); return; }
+  if (t.matches("[data-delete-help]")) { deleteItem("help", Number(t.dataset.deleteHelp)); return; }
+  if (t.matches("[data-edit-goal]")) { openEdit("goal", Number(t.dataset.editGoal)); return; }
+  if (t.matches("[data-delete-goal]")) { deleteItem("goal", Number(t.dataset.deleteGoal)); return; }
+  if (t.matches("[data-edit-checkin]")) { openEdit("checkin", Number(t.dataset.editCheckin)); return; }
+  if (t.matches("[data-delete-checkin]")) { deleteItem("checkin", Number(t.dataset.deleteCheckin)); return; }
   if (t.matches("[data-goal-plus]")) {
     if (!can("participate")) return deny();
     const g = state.goals.find(function (x) { return x.id === Number(t.dataset.goalPlus); });
-    if (g) { g.current += 1; save(state); renderGoals(); renderHome(); }
+    if (g) {
+      if (!Array.isArray(g.undoStack)) g.undoStack = [];
+      g.undoStack.push(g.current);
+      if (g.undoStack.length > 10) g.undoStack.shift();
+      g.current += 1; save(state); renderGoals(); renderHome();
+    }
+    return;
+  }
+  if (t.matches("[data-goal-undo]")) {
+    if (!can("participate")) return deny();
+    const g = state.goals.find(function (x) { return x.id === Number(t.dataset.goalUndo); });
+    if (g && Array.isArray(g.undoStack) && g.undoStack.length) {
+      g.current = g.undoStack.pop();
+      save(state); renderGoals(); renderHome();
+      showNotice("Undone — back to " + g.current + ".");
+    }
+    return;
   }
 });
 
@@ -2785,6 +3086,7 @@ onSubmit("helpForm", function () {
     id: state.nextId++,
     title: title,
     who: document.getElementById("helpWho").value.trim(),
+    by: myDisplayName(),
     when: whenSel ? whenSel.value : "",
     parts: parts.map(function (label) {
       return { id: state.nextId++, label: label, claimedBy: null, done: false };
@@ -2855,11 +3157,26 @@ function resizeImage(file, maxDim, quality, cb) {
 let composerType = "text";
 let composerVideoDuration = null; // seconds, checked when a video is picked
 
+// Show the Picture / Video choices only when Storage is actually
+// available (see STORAGE_ENABLED above). While it is off, the two
+// buttons are hidden and a plain note says why, so the composer
+// never offers a button that silently posts text-only instead.
+function updateComposerMedia() {
+  const available = storageAvailable();
+  document.querySelectorAll("[data-composer-type]").forEach(function (b) {
+    if (b.dataset.composerType === "text") return;
+    b.hidden = !available;
+  });
+  const note = document.getElementById("composerMediaNote");
+  if (note) note.hidden = available;
+}
+
 function openComposer() {
   if (!can("story")) return deny("Only selected members can start new posts in this circle — but you can still reply and react. Ask the Host if you need it changed.");
   const ov = document.getElementById("composerOverlay");
   if (!ov) return;
   setComposerType("text");
+  updateComposerMedia();
   const msg = document.getElementById("composerMsg");
   if (msg) msg.textContent = "";
   ov.hidden = false;
@@ -2884,6 +3201,10 @@ function closeComposer() {
   composerVideoDuration = null;
 }
 function setComposerType(t) {
+  if (t !== "text" && !storageAvailable()) {
+    showNotice("Photos and videos need Storage turned on — ask the Host to turn it on. You can post text for now.");
+    t = "text";
+  }
   composerType = t;
   document.querySelectorAll(".composer-type").forEach(function (b) {
     b.classList.toggle("active", b.dataset.composerType === t);
@@ -2902,6 +3223,11 @@ document.getElementById("composerCancelBtn").addEventListener("click", closeComp
 document.getElementById("composerOverlay").addEventListener("click", function (e) {
   if (e.target === e.currentTarget) closeComposer();
 });
+document.getElementById("editSaveBtn").addEventListener("click", applyEdit);
+document.getElementById("editCancelBtn").addEventListener("click", closeEdit);
+document.getElementById("editOverlay").addEventListener("click", function (e) {
+  if (e.target === e.currentTarget) closeEdit();
+});
 document.getElementById("composerPostBtn").addEventListener("click", function () {
   if (!can("story")) return deny("Only selected members can start new posts in this circle — but you can still reply and react. Ask the Host if you need it changed.");
   const msg = document.getElementById("composerMsg");
@@ -2912,6 +3238,10 @@ document.getElementById("composerPostBtn").addEventListener("click", function ()
   const photoFile = composerType === "photo" && photoInput && photoInput.files ? photoInput.files[0] : null;
   const videoFile = composerType === "video" && videoInput && videoInput.files ? videoInput.files[0] : null;
   if (!text && !photoFile && !videoFile) { fail("Write a few words, or pick a photo or a video."); return; }
+  if ((composerType === "photo" || composerType === "video") && !storageAvailable()) {
+    fail("Photos and videos need Storage turned on — ask the Host to turn it on. You can post text for now.");
+    return;
+  }
   if (composerType === "photo" && !photoFile && !text) { fail("Pick a photo, or add a few words."); return; }
   if (composerType === "video" && !videoFile && !text) { fail("Pick a video, or add a few words."); return; }
   if (photoFile) {
@@ -3081,11 +3411,17 @@ onSubmit("moneySettleForm", function () {
 onSubmit("goalForm", function () {
   if (!can("goals")) return deny("Your role in this circle can't add goals yet. Ask the Host if you need it changed.");
   const title = document.getElementById("goalTitle").value.trim();
+  const targetRaw = (document.getElementById("goalTarget").value || "").trim();
+  const target = targetRaw ? parseInt(targetRaw, 10) : null;
   state.goals.push({
     id: state.nextId++,
     title: title,
+    who: myDisplayName(),
     current: 0,
-    target: parseInt(document.getElementById("goalTarget").value, 10) || 1
+    target: target,
+    unit: (document.getElementById("goalUnit").value || "").trim(),
+    dueDate: document.getElementById("goalDue").value || "",
+    undoStack: []
   });
   logActivity("goal", "New goal: " + title);
 });

@@ -327,7 +327,7 @@
         <p class="hint">Chat for this circle only.</p>
         <div class="actions">
           <button type="button" class="primary" data-open-composer>Create a post</button>
-          <span class="small">Posts to Stories — a few words, a photo, or a short video.</span>
+          <span class="small">Posts to Stories — a few words for now.</span>
         </div>
         <input id="chatSearch" type="search" placeholder="Search chat…" class="filter-input">
         <div id="chatLog" class="chat-log"></div>
@@ -342,7 +342,7 @@
       <!-- 5. STORIES -->
       <section id="tab-stories" class="tab">
         <h2>Stories</h2>
-        <p class="hint">Casual updates to the circle — a few words, a photo, or a short video.</p>
+        <p class="hint">Casual updates to the circle — a few words for now.</p>
         <div class="actions">
           <button type="button" class="primary" data-open-composer>Create a post</button>
         </div>
@@ -443,18 +443,26 @@
         <h3>Add a goal</h3>
         <form id="goalForm">
           <input id="goalTitle" type="text" placeholder="Goal, e.g. Save for a family outing" required>
-          <input id="goalTarget" type="number" min="1" placeholder="Target (number)" required>
+          <input id="goalTarget" type="number" min="1" placeholder="Target (number, optional)">
+          <input id="goalUnit" type="text" placeholder="Unit (optional), e.g. walks">
+          <label class="small">Target date (optional)
+            <input id="goalDue" type="date">
+          </label>
           <button type="submit">Add goal</button>
         </form>
         <p id="goalNote" class="small"></p>
       </section>
     </main>
 
-    <!-- Create composer: one place to post a Story — text, a picture, or a short video. -->
+    <!-- Create composer: one place to post a Story — text for now.
+         Photos and videos come back when Storage is turned on (see
+         STORAGE_ENABLED in app.js) — the buttons are hidden until then,
+         so nobody taps a button that silently fails. -->
     <div id="composerOverlay" class="composer-overlay" hidden>
       <div class="card composer-card" role="dialog" aria-label="Create a post">
         <h3>Create a post</h3>
         <p class="hint">Posts to Stories, for this circle only.</p>
+        <p id="composerMediaNote" class="small" hidden>Photos and videos need Storage turned on — ask the Host to turn it on. Text posts work as usual.</p>
         <div class="chip-row" id="composerTypeRow">
           <button type="button" class="chip composer-type active" data-composer-type="text">Text</button>
           <button type="button" class="chip composer-type" data-composer-type="photo">Picture</button>
@@ -499,6 +507,21 @@
       no card details.
     </p>
   </footer>
+
+  <!-- In-app edit card (replaces editing in place). One card, with
+       fields filled in for the thing being edited — money, a request,
+       a goal, or a check-in. -->
+  <div id="editOverlay" class="composer-overlay" hidden>
+    <div class="card composer-card" role="dialog" aria-label="Edit">
+      <h3 id="editTitle">Edit</h3>
+      <div id="editFields"></div>
+      <p id="editMsg" class="small"></p>
+      <div class="actions">
+        <button id="editSaveBtn" type="button" class="primary">Save</button>
+        <button id="editCancelBtn" type="button" class="secondary">Cancel</button>
+      </div>
+    </div>
+  </div>
 
   <!-- In-app confirm card (replaces the browser's confirm pop-up). -->
   <div id="confirmOverlay" class="composer-overlay" hidden>

@@ -62,6 +62,36 @@ working toward.
 - **No Firebase change needed for Phase 4** — no rule or config
   change; everything above works on the existing setup.
 
+## What’s in v2 Phase 4 — Polish (second batch)
+
+- **Edit and delete** — money entries, requests, goals and check-ins
+  can now be edited and deleted, from where they are shown. The
+  person who made it can change their own, and anyone who runs the
+  circle (Admin / Adult) can remove someone else’s. Deleting asks
+  first, in the in-app confirm card. Editing a money entry re-checks
+  the split (percents must add to 100, exact amounts to the total)
+  and the balances, summaries and CSV are worked out again without
+  the deleted or changed entry. Old items made before this get a
+  stable id when the circle is opened, so they can be edited too.
+- **The summary wording is honest now** — it used to say emailed
+  summaries come later, when no email is ever sent. It now says the
+  summary lives in the app and nothing is sent by email: Daily shows
+  you the last day, Weekly shows you the last 7 days. No email
+  sending was built.
+- **Photos and videos hidden until Storage is on** — Storage was
+  skipped (Spark plan; it needs Blaze), so the composer no longer
+  offers Picture or Video. It shows a plain note instead: photos and
+  videos need Storage turned on — ask the Host to turn it on. Text
+  posts work as usual, and the photo/video code is still there behind
+  one flag (`STORAGE_ENABLED` in `app.js`) — flip it to true and
+  publish `storage.rules` to bring them back.
+- **Goals do more than +1** — a goal can have an optional unit
+  (“5 of 10 walks”), an optional target date, and an optional target
+  number. +1 now keeps a short undo history, so a small Undo button
+  takes the last step back. Old goals without a unit or date show
+  exactly as before.
+- **No Firebase change needed for this batch either.**
+
 ## What’s in v2 Phase 3 — Money, complete without banks
 
 - **Who owes whom** — every expense names who paid, how much, what it was for, and who it was for. The Money tab shows live balances like “Alex owes Jordan $24”, or “Everyone is settled up” when nothing is owed. Balances update as soon as an expense is added or marked paid.
@@ -78,7 +108,7 @@ working toward.
 
 - **Invites by link and by code** — the people who run a circle can copy an invite link and send it by text, email, or any chat app. The person opens it, signs in with Google, and lands on the join screen for that circle. The 6-letter code still works too. A circle can be set to “Ask before someone new joins” — the person sends a request, and an Admin or Adult approves or declines it in the app. Links and codes can be reset by an Admin at any time.
 - **What’s new** — a bell in the header shows what needs you: new requests, parts claimed or finished, chat messages, money entries, Stories, and join requests waiting for approval. You can mark all read, and mute one circle without leaving it.
-- **Your summary** — on the Home tab, a summary of the last day or last 7 days, and a choice of how often you want one: just in the app, daily, weekly, or off. The summary lives in the app for now — emailed summaries come later (see “For the builder”).
+- **Your summary** — on the Home tab, a summary of the last day or last 7 days, and a choice of how often you want one: just in the app, daily, weekly, or off. The summary lives in the app — nothing is sent by email. Daily shows you the last day, Weekly shows you the last 7 days.
 - **Calendar-style availability** — set your usual week (Morning / Afternoon / Evening, Mon–Sun, Free / Busy / not set), plus one-off changes like a day off or a late shift. The circle view shows who’s free when at a glance. Requests can suggest a time when at least two members are free. Older typed availability notes are kept, under “Notes from before” — nothing was deleted.
 - **Photo Stories** — Stories can include a photo as well as text. Photos are shrunk in the browser before they’re saved, must be under 5 MB, and are only seen by members of the circle. Admins/Adults can remove a Story.
 - **Video Stories (tab cleanup)** — Stories can also include a short video clip: up to 60 seconds and 50 MB, posted through the same “Create a post” composer as text and photos. Videos are stored in Firebase Storage under `circles/{circleId}/videos/...`, only members can watch them, and Admins/Adults can remove them. The `storage.rules` file covers both photos and videos — republish it in the Console after this change (see “Photos and videos” below).
@@ -456,6 +486,19 @@ The technical summary, for the person setting it up:
   `showConfirm()` (in-app card, `#confirmOverlay`) and `copyText()`
   replace every `alert()` / `confirm()` / `prompt()` — grep finds
   no live calls left. No Firebase rule or config change.
+
+- **v2 Phase 4 — Polish (second batch):** edit/delete for money,
+  requests, goals and check-ins via one in-app edit card
+  (`#editOverlay`, `openEdit()` / `applyEdit()` / `deleteItem()`,
+  permission via `canEditItem()` — the maker, or someone who runs
+  the circle). Old items get stable ids in `migrateState()`; goals
+  also gain `unit`, `dueDate`, `who` and `undoStack` there, requests
+  gain `by`. Goal +1 pushes the old value onto `undoStack` (capped
+  at 10); Undo pops it. The digest now says the summary lives in
+  the app and nothing is sent by email. Photo/video composer
+  choices are hidden while `STORAGE_ENABLED` is false
+  (`updateComposerMedia()`); the upload code is untouched. No
+  Firebase rule or config change.
 
 ## What’s NOT done yet
 

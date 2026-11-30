@@ -670,6 +670,10 @@ button.small-btn.liked {
 }
 .composer-card label.small { display: block; margin: 10px 0 2px; font-weight: 600; }
 .composer-card input[type="file"] { width: 100%; margin-top: 4px; }
+/* Edit card: fields stack full-width, like the composer. */
+#editFields label.small input, #editFields label.small select { width: 100%; margin-top: 4px; }
+#editFields .toggles { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 4px; }
+#editFields .toggles label { display: flex; gap: 5px; align-items: center; font-weight: 400; }
 
 /* Video in a Story, and the video preview in the composer. */
 .story-video, .story-video-preview {
