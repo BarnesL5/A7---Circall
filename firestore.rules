@@ -43,11 +43,20 @@ rules_version = '2';
 //   (Adult/Member/Viewer) live inside the members list, which the
 //   rules cannot compare person by person, so those are enforced in
 //   the app code (app.js: can("roles") — Host only). The same applies
-//   to the finer role limits (e.g. a viewer adding a money entry).
-//   A viewer who edits the page in their own browser still cannot
-//   write outside their membership, because the rules only allow
-//   members to write — but the fine-grained role limits rely on the
-//   app code, so they are enforced in the app, not here.
+//   to the finer role limits: chat and Stories are open to every
+//   role, and the Host's per-role permissions (who can post requests,
+//   add money, post check-ins, add goals, set availability) and the
+//   strict-posting setting (who can start new posts) live in the
+//   circle's settings and are enforced in the app code
+//   (app.js: can("requests" | "money" | "checkins" | "goals" |
+//   "availability" | "chat" | "story")). A member who edits the page
+//   in their own browser still cannot write outside their
+//   membership, because the rules only allow members to write — but
+//   the fine-grained role limits rely on the app code, so they are
+//   enforced in the app, not here. A stricter setup would check
+//   every write on a server instead; that is a later step, not part
+//   of v2. (The rules themselves are unchanged by the permissions
+//   rework — only this comment was updated.)
 //
 // How to publish these rules:
 //   Option A — Firebase Console (easiest, no install):

@@ -544,6 +544,52 @@ button.danger:hover { background: #fdeceb; }
   .week-head { font-size: 0.7rem; }
 }
 
+/* ---------- Role permissions: Host-only grid + replies/reactions ---------- */
+
+/* Permissions grid in circle settings: one row per role, one
+   checkbox per capability. Scrolls sideways on narrow screens. */
+.perm-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+  display: block;
+  overflow-x: auto;
+}
+.perm-table th, .perm-table td {
+  padding: 6px 8px;
+  text-align: center;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.perm-table th:first-child, .perm-table td:first-child { text-align: left; }
+.perm-table input { accent-color: var(--brand); width: auto; flex: none; }
+
+/* Quoted reply above a chat message. */
+.reply-quote {
+  display: block;
+  font-size: 0.85rem;
+  color: var(--muted);
+  border-left: 3px solid var(--brand-soft);
+  padding-left: 8px;
+  margin-bottom: 2px;
+}
+
+/* "Replying to…" bar above the chat box. */
+.reply-bar {
+  background: var(--brand-soft);
+  border-radius: 12px;
+  padding: 8px 12px;
+  margin: 8px 0 0;
+  font-size: 0.9rem;
+}
+
+/* A like button that is switched on. */
+button.small-btn.liked {
+  background: var(--brand-soft);
+  color: var(--brand-deep);
+  border-color: var(--brand);
+}
+
 /* ---------- Tab cleanup: Create composer + separate Stories tab ---------- */
 
 /* Prominent "Create a post" button in the header, next to the bell. */

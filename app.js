@@ -39,7 +39,13 @@ let currentUser = null; // Firebase user, when signed in with Google
 // admin: Creator (family) / Host (group) — runs the circle
 // adult: Adult / Leader / Supervisor — can invite, remove, change roles
 // member: Member — can post, claim, chat, add money
-// viewer: Child / Viewer — view-only, unless a circle setting allows more
+// viewer: Child / Viewer — chat and Stories are open to everyone,
+//   including viewers. For the other things (requests, money,
+//   check-ins, goals, availability) what a viewer — or any role —
+//   can do is set by the Host, per role, in circle settings.
+//   Chat and Stories can also be limited by the Host with the
+//   "only selected members can start new posts" setting, for
+//   strict groups; everyone can still reply and react then.
 const ROLE_LEVEL = { admin: 3, adult: 2, member: 1, viewer: 0 };
 const INVITE_CODE_DAYS = 30;
 
@@ -180,6 +186,70 @@ const CIRCLES_KEY = "circall-webapp-circles-v1";
 const SHARED_KEY = "circall-webapp-shared-v1";
 
 // --- Empty first-run state. Nothing is seeded. ---
+// --- Permissions: what each role can do (Host-controlled) ---
+// Communications (chat and Stories) are open to ALL roles, including
+// Child / Viewer. The other capabilities are per-role toggles the
+// Host sets in circle settings: on for Admin / Adult / Member and
+// off for Child / Viewer by default. The Host can turn any of them
+// on or off, per role.
+const PERM_CAPS = [
+  ["requests", "Post requests"],
+  ["money", "Add money"],
+  ["checkins", "Post check-ins"],
+  ["goals", "Add goals"],
+  ["availability", "Set availability"]
+];
+const PERM_ROLES = ["admin", "adult", "member", "viewer"];
+function defaultRolePermissions() {
+  const perms = {};
+  PERM_ROLES.forEach(function (role) {
+    const on = role !== "viewer";
+    perms[role] = {};
+    PERM_CAPS.forEach(function (c) { perms[role][c[0]] = on; });
+  });
+  return perms;
+}
+function defaultSettings() {
+  return {
+    requireApproval: false,
+    rolePermissions: defaultRolePermissions(),
+    strictPosting: false,   // only selected members can start new posts
+    strictPosters: []       // member ids the Host picked (Host always allowed)
+  };
+}
+// Fill in any missing permission settings (existing circles) without
+// changing the ones the Host already set.
+function normalizeSettings(s) {
+  if (!s.settings || typeof s.settings !== "object") { s.settings = defaultSettings(); return true; }
+  let changed = false;
+  // The old Phase 1 settings ("children can post Stories / set
+  // availability") are gone — communications are open to everyone now,
+  // and availability is one of the per-role toggles below.
+  if ("childCanPostStories" in s.settings) { delete s.settings.childCanPostStories; changed = true; }
+  if ("childCanSetAvailability" in s.settings) { delete s.settings.childCanSetAvailability; changed = true; }
+  if (s.settings.requireApproval === undefined) { s.settings.requireApproval = false; changed = true; }
+  if (!s.settings.rolePermissions || typeof s.settings.rolePermissions !== "object") {
+    s.settings.rolePermissions = defaultRolePermissions(); changed = true;
+  } else {
+    PERM_ROLES.forEach(function (role) {
+      if (!s.settings.rolePermissions[role] || typeof s.settings.rolePermissions[role] !== "object") {
+        s.settings.rolePermissions[role] = {};
+        PERM_CAPS.forEach(function (c) { s.settings.rolePermissions[role][c[0]] = role !== "viewer"; });
+        changed = true;
+        return;
+      }
+      PERM_CAPS.forEach(function (c) {
+        if (s.settings.rolePermissions[role][c[0]] === undefined) {
+          s.settings.rolePermissions[role][c[0]] = role !== "viewer"; changed = true;
+        }
+      });
+    });
+  }
+  if (s.settings.strictPosting === undefined) { s.settings.strictPosting = false; changed = true; }
+  if (!Array.isArray(s.settings.strictPosters)) { s.settings.strictPosters = []; changed = true; }
+  return changed;
+}
+
 function emptyState() {
   return {
     circle: null, // { name, kind, id?, inviteCode?, inviteExpiresAt?, ownerUid?, ownerName? }
@@ -187,7 +257,7 @@ function emptyState() {
     members: [], // { id, uid?, name, displayName?, photoURL?, role, you?, pending?, sharing }
     memberUids: [],
     adminUids: [],
-    settings: { childCanPostStories: false, childCanSetAvailability: false, requireApproval: false },
+    settings: defaultSettings(),
     joinRequests: [],
     activity: [],
     availPatterns: {},
@@ -317,8 +387,7 @@ function inviteExpiryMs() {
 // Returns true if anything changed.
 function migrateState(s) {
   let changed = false;
-  if (!s.settings) { s.settings = { childCanPostStories: false, childCanSetAvailability: false, requireApproval: false }; changed = true; }
-  if (s.settings.requireApproval === undefined) { s.settings.requireApproval = false; changed = true; }
+  if (normalizeSettings(s)) changed = true;
   if (!Array.isArray(s.joinRequests)) { s.joinRequests = []; changed = true; }
   if (!Array.isArray(s.activity)) { s.activity = []; changed = true; }
   if (!s.availPatterns || typeof s.availPatterns !== "object") { s.availPatterns = {}; changed = true; }
@@ -342,6 +411,15 @@ function migrateState(s) {
       if (!m.pending) { m.pending = true; changed = true; }
     }
     if (m.displayName === undefined) { m.displayName = m.name; changed = true; }
+  });
+  // Likes on chat messages and Stories, and replies on chat
+  // messages, are newer fields — older entries just get empty ones.
+  (s.messages || []).forEach(function (m) {
+    if (!Array.isArray(m.likes)) { m.likes = []; changed = true; }
+    if (m.replyTo === undefined) { m.replyTo = null; changed = true; }
+  });
+  (s.stories || []).forEach(function (st) {
+    if (!Array.isArray(st.likes)) { st.likes = []; changed = true; }
   });
   // The creator / owner is Admin.
   if (s.circle) {
@@ -418,7 +496,7 @@ function toFirestoreDoc(s) {
     members: s.members || [],
     memberUids: s.memberUids || [],
     adminUids: s.adminUids || [],
-    settings: s.settings || { childCanPostStories: false, childCanSetAvailability: false, requireApproval: false },
+    settings: s.settings || defaultSettings(),
     joinRequests: s.joinRequests || [],
     activity: (s.activity || []).slice(-60),
     availPatterns: s.availPatterns || {},
@@ -450,7 +528,7 @@ function fromFirestoreDoc(docId, data) {
   s.members = Array.isArray(data.members) ? data.members : [];
   s.memberUids = Array.isArray(data.memberUids) ? data.memberUids : [];
   s.adminUids = Array.isArray(data.adminUids) ? data.adminUids : [];
-  s.settings = data.settings || { childCanPostStories: false, childCanSetAvailability: false, requireApproval: false };
+  s.settings = data.settings || defaultSettings();
   s.joinRequests = Array.isArray(data.joinRequests) ? data.joinRequests : [];
   s.activity = Array.isArray(data.activity) ? data.activity : [];
   s.availPatterns = data.availPatterns || {};
@@ -575,6 +653,33 @@ function isHost() {
   if (!sharedMode) { const me = myMember(); return !!(me && me.you && me.role === "admin"); }
   return false;
 }
+// One key per person for likes: their account if signed in, else
+// their name in this circle (local-only circles).
+function likeKey() {
+  if (currentUser) return currentUser.uid;
+  return "local:" + (myDisplayName() || state.you || "you");
+}
+// Per-role permission for one of the Host-controlled capabilities
+// (requests / money / checkins / goals / availability). Missing
+// entries fall back to the defaults: on for everyone but viewers.
+function rolePerm(role, cap) {
+  const perms = state.settings && state.settings.rolePermissions;
+  if (perms && perms[role] && perms[role][cap] !== undefined) return !!perms[role][cap];
+  return role !== "viewer";
+}
+// Can this person START a new chat message or Story? Communications
+// are open to everyone by default. Only a circle with strict posting
+// switched on limits that to the people the Host picked (plus the
+// Host, who can always post). Replying and reacting are never
+// limited — see can("reply") / can("react").
+function canStartPost() {
+  if (!myRole()) return false;
+  if (!state.settings || !state.settings.strictPosting) return true;
+  if (isHost()) return true;
+  const me = myMember();
+  if (!me) return false;
+  return (state.settings.strictPosters || []).indexOf(me.id) >= 0;
+}
 function can(action) {
   const role = myRole();
   if (!role) return false;
@@ -582,15 +687,22 @@ function can(action) {
   if (action === "roles") return isHost(); // change roles, others' sharing, circle permission settings
   if (action === "manage") return level >= 2; // invite, approve, remove, moderate, add member
   if (action === "deleteCircle") return role === "admin";
-  if (action === "post") return level >= 1; // help, claim, chat, money, goals
-  if (action === "story") {
-    if (level >= 1) return true;
-    return !!(state.settings && state.settings.childCanPostStories);
-  }
-  if (action === "availability") {
-    if (level >= 1) return true;
-    return !!(state.settings && state.settings.childCanSetAvailability);
-  }
+  // Communications: open to every role, unless strict posting is on
+  // and the Host hasn't picked this person to start new posts.
+  if (action === "chat" || action === "story") return canStartPost();
+  // Replying to chat and reacting (liking) are open to everyone in
+  // the circle, even in a strict group — only starting new posts
+  // is limited there.
+  if (action === "reply" || action === "react") return true;
+  // Joining in on something someone else started: claiming a part of
+  // a request, marking a goal's progress. Open to every member.
+  if (action === "participate") return true;
+  // Everything else is Host-controlled, per role (see rolePermissions).
+  if (action === "requests") return rolePerm(role, "requests");
+  if (action === "money") return rolePerm(role, "money");
+  if (action === "checkins") return rolePerm(role, "checkins");
+  if (action === "goals") return rolePerm(role, "goals");
+  if (action === "availability") return rolePerm(role, "availability");
   return false;
 }
 function deny(msg) {
@@ -1253,10 +1365,41 @@ function renderMembers() {
   const settings = document.getElementById("circleSettings");
   if (settings) {
     settings.hidden = !can("roles");
-    const s1 = document.getElementById("settingStories");
-    const s2 = document.getElementById("settingAvailability");
-    if (s1) s1.checked = !!(state.settings && state.settings.childCanPostStories);
-    if (s2) s2.checked = !!(state.settings && state.settings.childCanSetAvailability);
+    // Permissions grid: one row per role, one checkbox per capability.
+    // Host-only — non-Hosts never see this section at all.
+    const grid = document.getElementById("permGrid");
+    if (grid) {
+      const kind = state.circle ? state.circle.kind : "Family";
+      let html = '<table class="perm-table"><thead><tr><th>Role</th>' +
+        PERM_CAPS.map(function (c) { return "<th>" + esc(c[1]) + "</th>"; }).join("") + "</tr></thead><tbody>";
+      PERM_ROLES.forEach(function (role) {
+        html += "<tr><td><strong>" + esc(roleLabel(role, kind)) + "</strong></td>";
+        PERM_CAPS.forEach(function (c) {
+          html += '<td><input type="checkbox" data-perm-role="' + role + '" data-perm-cap="' + c[0] + '"' +
+            (rolePerm(role, c[0]) ? " checked" : "") + ' aria-label="' + esc(roleLabel(role, kind)) + " can " + esc(c[1].toLowerCase()) + '"></td>';
+        });
+        html += "</tr>";
+      });
+      html += "</tbody></table>";
+      grid.innerHTML = html;
+    }
+    // Strict posting: only selected members can start new posts.
+    const strictBox = document.getElementById("settingStrict");
+    if (strictBox) strictBox.checked = !!(state.settings && state.settings.strictPosting);
+    const strictWrap = document.getElementById("strictPostersWrap");
+    if (strictWrap) strictWrap.hidden = !(state.settings && state.settings.strictPosting);
+    const strictList = document.getElementById("strictPostersList");
+    if (strictList) {
+      const posters = (state.settings && state.settings.strictPosters) || [];
+      strictList.innerHTML = state.members.filter(function (m) { return !m.pending; }).map(function (m) {
+        const hostRow = isHost() && myMember() && m.id === myMember().id;
+        const checked = hostRow || posters.indexOf(m.id) >= 0;
+        return '<label class="setting-row"><input type="checkbox" data-strict-poster="' + m.id + '"' +
+          (checked ? " checked" : "") + (hostRow ? " disabled" : "") + "> " +
+          esc(memberDisplayName(m)) + ' <span class="small">' + esc(roleLabel(m.role || "member", state.circle ? state.circle.kind : "Family")) +
+          (hostRow ? " · Host — can always post" : "") + "</span></label>";
+      }).join("") || "<p class=\"small\">No members yet.</p>";
+    }
     const s3 = document.getElementById("settingApproval");
     if (s3) s3.checked = !!(state.settings && state.settings.requireApproval);
     const tw = document.getElementById("transferWrap");
@@ -1428,13 +1571,24 @@ function renderChat() {
   const shown = state.messages.map(function (m, i) { return { m: m, i: i }; }).filter(function (x) {
     return !q || (x.m.who + " " + x.m.text).toLowerCase().indexOf(q) >= 0;
   });
+  const me = likeKey();
   document.getElementById("chatLog").innerHTML = shown.length
     ? shown.map(function (x) {
         const m = x.m, i = x.i;
-        return "<p><strong>" + esc(m.who) + ":</strong> " + esc(m.text) +
+        const likes = Array.isArray(m.likes) ? m.likes : [];
+        const liked = likes.indexOf(me) >= 0;
+        const reply = m.replyTo
+          ? '<span class="reply-quote">↩ ' + esc(m.replyTo.who) + ': ' + esc(m.replyTo.text) + "</span><br>"
+          : "";
+        return "<p>" + reply + "<strong>" + esc(m.who) + ":</strong> " + esc(m.text) +
+          ' <button type="button" class="small-btn' + (liked ? " liked" : "") + '" data-like-msg="' + i + '">♥ ' + (likes.length ? likes.length : "Like") + "</button>" +
+          ' <button type="button" class="small-btn secondary" data-reply-msg="' + i + '">Reply</button>' +
           (canMod ? ' <button type="button" class="small-btn secondary" data-delete-msg="' + i + '">Remove</button>' : "") + "</p>";
       }).join("")
     : (state.messages.length ? "<p>Nothing matches that search.</p>" : "<p>No messages yet — say hello to your circle.</p>");
+  // Keep the reply bar in step (it is shown while replying).
+  const bar = document.getElementById("chatReplyBar");
+  if (bar && !chatReplyTo) bar.hidden = true;
 }
 
 function renderCheckins() {
@@ -1460,9 +1614,12 @@ function renderStories() {
         } else if (s.photoURL) {
           media = '<p><img class="story-photo" src="' + esc(s.photoURL) + '" alt="Photo shared with the circle"></p>';
         }
+        const likes = Array.isArray(s.likes) ? s.likes : [];
+        const liked = likes.indexOf(likeKey()) >= 0;
         return '<div class="card"><strong>' + esc(s.who) + '</strong>' + media +
           (s.text ? '<p>' + esc(s.text) + '</p>' : "") +
-          (canMod ? '<p><button type="button" class="small-btn secondary" data-delete-story="' + i + '">Remove</button></p>' : "") + '</div>';
+          '<p><button type="button" class="small-btn' + (liked ? " liked" : "") + '" data-like-story="' + i + '">♥ ' + (likes.length ? likes.length : "Like") + "</button>" +
+          (canMod ? ' <button type="button" class="small-btn secondary" data-delete-story="' + i + '">Remove</button>' : "") + "</p></div>";
       }).join("")
     : "<p>No Stories yet — tap “Create a post” above to share your first one.</p>";
 }
@@ -1520,31 +1677,50 @@ function renderGoals() {
     : "<p>No goals yet — add something to work toward together.</p>";
 }
 
-// Grey out (or hide) what this person's role can't use, in plain words.
+// Chat reply in progress (set by the Reply button on a message).
+// Replying is open to everyone, even in a strict group where starting
+// a new message is limited — so the chat box stays usable while
+// replying. Null when not replying.
+let chatReplyTo = null;
+
+// Grey out what this person's role can't use, in plain words.
+// Chat and Stories are open to everyone by default; the other forms
+// follow the Host's per-role permissions (see can()).
 function applyPermissions() {
-  const role = myRole();
-  const viewerNote = "Your role in this circle is view-only for this. Ask someone who runs the circle if you need it changed.";
+  const askHost = "Ask the Host if you need it changed.";
   function gate(formId, noteId, allowed, note) {
     const form = document.getElementById(formId);
     const noteEl = noteId ? document.getElementById(noteId) : null;
     if (form) {
       form.querySelectorAll("input, select, button").forEach(function (el) { el.disabled = !allowed; });
     }
-    if (noteEl) noteEl.textContent = allowed ? "" : (note || viewerNote);
+    if (noteEl) noteEl.textContent = allowed ? "" : (note || "");
   }
-  gate("helpForm", "helpNote", can("post"));
-  gate("chatForm", "chatNote", can("post"));
-  gate("moneyForm", "moneyNote", can("post"));
-  gate("goalForm", "goalNote", can("post"));
-  gate("availExceptionForm", "availPermNote", can("availability"), can("availability") ? "" : "Your role in this circle can't set availability. Ask someone who runs the circle if you need it changed.");
+  gate("helpForm", "helpNote", can("requests"), "Your role in this circle can't post requests yet. " + askHost);
+  gate("moneyForm", "moneyNote", can("money"), "Your role in this circle can't add money entries yet. " + askHost);
+  gate("goalForm", "goalNote", can("goals"), "Your role in this circle can't add goals yet. " + askHost);
+  gate("availExceptionForm", "availPermNote", can("availability"), "Your role in this circle can't set availability yet. " + askHost);
+  gate("checkinForm", null, can("checkins"));
+  // Chat: starting a new message follows strict posting, but
+  // replying to a message is always allowed.
+  const strictChat = state.settings && state.settings.strictPosting && !can("chat");
+  const chatAllowed = can("chat") || chatReplyTo !== null;
+  gate("chatForm", "chatNote", chatAllowed,
+    strictChat ? "Only selected members can start new messages in this circle — tap Reply on a message to join in." : "");
+  const chatInput = document.getElementById("chatInput");
+  if (chatInput) {
+    chatInput.placeholder = chatReplyTo ? "Reply to " + chatReplyTo.who + "…" : "Message the circle…";
+  }
   // Stories are posted through the "Create a post" composer only —
   // there is no bare text box sitting on the Stories tab. Grey the
-  // Create buttons out when this role can't post Stories.
+  // Create buttons out only when strict posting limits this person.
   const storyAllowed = can("story");
   document.querySelectorAll("[data-open-composer]").forEach(function (b) { b.disabled = !storyAllowed; });
   const storyNoteEl = document.getElementById("storyNote");
-  if (storyNoteEl) storyNoteEl.textContent = storyAllowed ? "" : "Your role in this circle can't post Stories. Ask someone who runs the circle if you need it changed.";
-  gate("checkinForm", null, can("post"));
+  if (storyNoteEl) {
+    storyNoteEl.textContent = storyAllowed ? "" :
+      "Only selected members can start new posts in this circle — but you can still reply and react. Ask the Host if you need it changed.";
+  }
 }
 
 function renderAll() {
@@ -1659,6 +1835,47 @@ document.addEventListener("click", function (e) {
     save(state); renderStories(); renderHome();
     return;
   }
+  // Reply to a chat message: open the chat box with this message as
+  // the reply target. Replying is open to everyone, even in a strict
+  // group where starting a new message is limited.
+  if (t.matches("[data-reply-msg]")) {
+    if (!can("reply")) return deny();
+    const m = state.messages[Number(t.dataset.replyMsg)];
+    if (!m) return;
+    chatReplyTo = { who: m.who, text: m.text };
+    const bar = document.getElementById("chatReplyBar");
+    const nameEl = document.getElementById("chatReplyName");
+    if (bar) bar.hidden = false;
+    if (nameEl) nameEl.textContent = m.who;
+    applyPermissions();
+    const input = document.getElementById("chatInput");
+    if (input) input.focus();
+    return;
+  }
+  // Like (react to) a chat message or a Story: tap again to unlike.
+  // Reactions are open to everyone in the circle.
+  if (t.matches("[data-like-msg]")) {
+    if (!can("react")) return deny();
+    const m = state.messages[Number(t.dataset.likeMsg)];
+    if (!m) return;
+    if (!Array.isArray(m.likes)) m.likes = [];
+    const key = likeKey();
+    const at = m.likes.indexOf(key);
+    if (at >= 0) m.likes.splice(at, 1); else m.likes.push(key);
+    save(state); renderChat();
+    return;
+  }
+  if (t.matches("[data-like-story]")) {
+    if (!can("react")) return deny();
+    const st = state.stories[Number(t.dataset.likeStory)];
+    if (!st) return;
+    if (!Array.isArray(st.likes)) st.likes = [];
+    const key = likeKey();
+    const at = st.likes.indexOf(key);
+    if (at >= 0) st.likes.splice(at, 1); else st.likes.push(key);
+    save(state); renderStories();
+    return;
+  }
   // Find a help part by id, across all requests
   function findPart(id) {
     for (const r of state.helpRequests) {
@@ -1668,22 +1885,22 @@ document.addEventListener("click", function (e) {
     return null;
   }
   if (t.matches("[data-claim]")) {
-    if (!can("post")) return deny();
+    if (!can("participate")) return deny();
     const p = findPart(t.dataset.claim);
     if (p) { p.claimedBy = myDisplayName(); logActivity("help", myDisplayName() + " claimed a part of a request"); save(state); renderHelp(); renderHome(); }
   }
   if (t.matches("[data-release]")) {
-    if (!can("post")) return deny();
+    if (!can("participate")) return deny();
     const p = findPart(t.dataset.release);
     if (p) { p.claimedBy = null; logActivity("help", myDisplayName() + " gave back a part of a request"); save(state); renderHelp(); renderHome(); }
   }
   if (t.matches("[data-done]")) {
-    if (!can("post")) return deny();
+    if (!can("participate")) return deny();
     const p = findPart(t.dataset.done);
     if (p) { p.done = true; logActivity("help", myDisplayName() + " finished a part of a request"); save(state); renderHelp(); renderHome(); }
   }
   if (t.matches("[data-goal-plus]")) {
-    if (!can("post")) return deny();
+    if (!can("participate")) return deny();
     const g = state.goals.find(function (x) { return x.id === Number(t.dataset.goalPlus); });
     if (g) { g.current += 1; save(state); renderGoals(); renderHome(); }
   }
@@ -1708,10 +1925,41 @@ document.addEventListener("change", function (e) {
     renderAll();
     return;
   }
-  if (t.id === "settingStories" || t.id === "settingAvailability" || t.id === "settingApproval") {
+  // Per-role permission toggle (Host only): one checkbox per
+  // role × capability in the Permissions grid.
+  if (t.matches("[data-perm-role]")) {
+    if (!can("roles")) { renderMembers(); return deny("Only the person who runs this circle (the Host) can change permissions."); }
+    normalizeSettings(state);
+    state.settings.rolePermissions[t.dataset.permRole][t.dataset.permCap] = t.checked;
+    save(state);
+    applyPermissions();
+    return;
+  }
+  // Strict posting on/off (Host only).
+  if (t.id === "settingStrict") {
     if (!can("roles")) { renderMembers(); return deny("Only the person who runs this circle (the Host) can change these settings."); }
-    state.settings.childCanPostStories = document.getElementById("settingStories").checked;
-    state.settings.childCanSetAvailability = document.getElementById("settingAvailability").checked;
+    normalizeSettings(state);
+    state.settings.strictPosting = t.checked;
+    save(state);
+    renderMembers();
+    applyPermissions();
+    return;
+  }
+  // Pick who can start new posts when strict posting is on (Host only).
+  if (t.matches("[data-strict-poster]")) {
+    if (!can("roles")) { renderMembers(); return deny("Only the person who runs this circle (the Host) can change these settings."); }
+    normalizeSettings(state);
+    const id = Number(t.dataset.strictPoster);
+    const list = state.settings.strictPosters;
+    const at = list.indexOf(id);
+    if (t.checked && at < 0) list.push(id);
+    if (!t.checked && at >= 0) list.splice(at, 1);
+    save(state);
+    applyPermissions();
+    return;
+  }
+  if (t.id === "settingApproval") {
+    if (!can("roles")) { renderMembers(); return deny("Only the person who runs this circle (the Host) can change these settings."); }
     state.settings.requireApproval = document.getElementById("settingApproval").checked;
     save(state);
     applyPermissions();
@@ -1803,7 +2051,7 @@ onSubmit("availExceptionForm", function () {
 });
 
 onSubmit("helpForm", function () {
-  if (!can("post")) return deny();
+  if (!can("requests")) return deny("Your role in this circle can't post requests yet. Ask the Host if you need it changed.");
   const parts = document.getElementById("helpParts").value
     .split(",").map(function (s) { return s.trim(); }).filter(Boolean);
   const title = document.getElementById("helpTitle").value.trim();
@@ -1821,18 +2069,28 @@ onSubmit("helpForm", function () {
 });
 
 onSubmit("chatForm", function () {
-  if (!can("post")) return deny();
+  // Starting a new message follows strict posting; replying to a
+  // message is always allowed, even in a strict group.
+  const replying = chatReplyTo !== null;
+  if (!replying && !can("chat")) return deny("Only selected members can start new messages in this circle — tap Reply on a message to join in.");
+  if (replying && !can("reply")) return deny();
   const text = document.getElementById("chatInput").value.trim();
+  if (!text) return;
   state.messages.push({
     id: state.nextId++,
     who: myDisplayName(),
-    text: text
+    text: text,
+    likes: [],
+    replyTo: replying ? { who: chatReplyTo.who, text: chatReplyTo.text } : null
   });
   logActivity("chat", myDisplayName() + ": " + text);
+  chatReplyTo = null;
+  const bar = document.getElementById("chatReplyBar");
+  if (bar) bar.hidden = true;
 });
 
 onSubmit("checkinForm", function () {
-  if (!can("post")) return deny();
+  if (!can("checkins")) return deny("Your role in this circle can't post check-ins yet. Ask the Host if you need it changed.");
   const where = document.getElementById("checkinWhere").value.trim();
   state.checkins.push({
     id: state.nextId++,
@@ -1872,7 +2130,7 @@ let composerType = "text";
 let composerVideoDuration = null; // seconds, checked when a video is picked
 
 function openComposer() {
-  if (!can("story")) return deny();
+  if (!can("story")) return deny("Only selected members can start new posts in this circle — but you can still reply and react. Ask the Host if you need it changed.");
   const ov = document.getElementById("composerOverlay");
   if (!ov) return;
   setComposerType("text");
@@ -1919,7 +2177,7 @@ document.getElementById("composerOverlay").addEventListener("click", function (e
   if (e.target === e.currentTarget) closeComposer();
 });
 document.getElementById("composerPostBtn").addEventListener("click", function () {
-  if (!can("story")) return deny();
+  if (!can("story")) return deny("Only selected members can start new posts in this circle — but you can still reply and react. Ask the Host if you need it changed.");
   const msg = document.getElementById("composerMsg");
   function fail(text) { if (msg) msg.textContent = text; }
   const text = (document.getElementById("composerText").value || "").trim();
@@ -1939,7 +2197,7 @@ document.getElementById("composerPostBtn").addEventListener("click", function ()
     if (videoFile.type && videoFile.type.indexOf("video/") !== 0) { fail("Please pick a video file."); return; }
     if (composerVideoDuration !== null && composerVideoDuration > 60) { fail("That clip is longer than 60 seconds. Please pick a shorter one."); return; }
   }
-  const story = { id: state.nextId++, who: myDisplayName(), text: text, photoURL: null, photoPath: null, videoURL: null, videoPath: null, mediaType: composerType, at: Date.now() };
+  const story = { id: state.nextId++, who: myDisplayName(), text: text, photoURL: null, photoPath: null, videoURL: null, videoPath: null, mediaType: composerType, likes: [], at: Date.now() };
   function finish() {
     state.stories.push(story);
     logActivity("story", story.videoURL ? myDisplayName() + " shared a video" : story.photoURL ? myDisplayName() + " shared a photo" : myDisplayName() + ": " + text);
@@ -2013,7 +2271,7 @@ document.getElementById("composerPostBtn").addEventListener("click", function ()
 });
 
 onSubmit("moneyForm", function () {
-  if (!can("post")) return deny();
+  if (!can("money")) return deny("Your role in this circle can't add money entries yet. Ask the Host if you need it changed.");
   const what = document.getElementById("moneyWhat").value.trim();
   const amount = parseFloat(document.getElementById("moneyAmount").value) || 0;
   const paidBy = document.getElementById("moneyWho").value.trim();
@@ -2028,7 +2286,7 @@ onSubmit("moneyForm", function () {
 });
 
 onSubmit("goalForm", function () {
-  if (!can("post")) return deny();
+  if (!can("goals")) return deny("Your role in this circle can't add goals yet. Ask the Host if you need it changed.");
   const title = document.getElementById("goalTitle").value.trim();
   state.goals.push({
     id: state.nextId++,
@@ -2146,6 +2404,12 @@ document.getElementById("copyInviteLinkBtn").addEventListener("click", function 
   } else {
     prompt("Copy this invite link:", link);
   }
+});
+document.getElementById("chatReplyCancel").addEventListener("click", function () {
+  chatReplyTo = null;
+  const bar = document.getElementById("chatReplyBar");
+  if (bar) bar.hidden = true;
+  applyPermissions();
 });
 document.getElementById("notifBtn").addEventListener("click", function () {
   const panel = document.getElementById("notifPanel");

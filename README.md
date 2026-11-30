@@ -28,6 +28,8 @@ working toward.
 - **Separate Stories and Check-ins tabs, with a Create composer** — Stories has its own tab, right after Chat, and Check-ins has its own tab after that. The tab order is Home, Circle, Availability, Request Board, Chat, Stories, Check-ins, Money, Goals. There is no bare Story text box sitting on the page any more: posting a Story goes through a “Create a post” button (in the header, on the Stories tab, and on the Chat tab) that opens a composer where you pick Text, Picture, or Video first, then add your words and/or media. Existing text and photo Stories keep working, and video Stories play in the list and in the Home feed.
 - **Finding things again** — search chat and requests by word, filter the Request Board by Open / Claimed / Done, filter money by person or month, and a Home activity feed that answers “what did I miss?” newest first.
 - **Only the Host changes roles** — only the person who made the circle (the Host) can change someone else’s role or permission settings, or pass the circle on. Everyone can still change their own sharing choices (location / schedule / money) and their own display name. Admins and Adults/Leaders can still invite people, approve join requests, remove members, and remove chat messages and Stories — but they can no longer change roles.
+- **Permissions the Host sets, per role** — chat and Stories are open to everyone in the circle, including children and viewers. For everything else — posting requests, adding money, posting check-ins, adding goals, setting availability — the Host switches each capability on or off per role in circle settings (Host-only). By default they’re on for Admin / Adult / Member and off for Child / Viewer; the Host can turn any of them on or off. Existing circles are migrated to those defaults. If your role can’t do something, the app says so in plain words and points you to the Host.
+- **Strict groups** — a Host-only setting, “Only selected members can start new posts”, for circles where only a few people should start new chat messages or Stories. When it’s on, the Host picks who can start a new post (the Host can always post); everyone else can still reply to chat messages and react (like) to chat messages and Stories. Off by default.
 
 ## What’s in v2 Phase 1 — Trustworthy foundations
 
@@ -36,10 +38,15 @@ working toward.
   remove members, or remove chat messages and Stories. Only the Host —
   the person who made the circle — can change roles, edit circle
   settings, or change someone else’s sharing choices; everyone can
-  change their own sharing choices. Members can post requests, claim
-  parts, chat, post Stories and add money. Child / Viewer is view-only,
-  except for two circle settings (“Can post Stories”, “Can set
-  availability”) that the Host can switch on.
+  change their own sharing choices. Chat and Stories are open to
+  everyone, including Child / Viewer, and anyone can reply to a chat
+  message or react (like) to a chat message or a Story. For the other
+  things — posting requests, adding money, posting check-ins, adding
+  goals, setting availability — the Host switches each capability on
+  or off per role (on for Admin / Adult / Member, off for Child /
+  Viewer by default). A Host-only “strict posting” setting can limit
+  starting new chat messages and Stories to selected members, for
+  strict groups; everyone can still reply and react then.
 - **Members-only privacy** — only members of a circle can open it. Invite
   codes run out after 30 days and can be replaced by an Admin; the old
   code stops working.
@@ -280,6 +287,36 @@ The technical summary, for the person setting it up:
   “seen” and mute state and the summary preference live on the
   device (`circall-webapp-seen-v1`, `circall-webapp-muted-v1`,
   `circall-webapp-digest-v1`).
+- **Permissions rework (after the tab cleanup) — communications
+  open to all, the rest Host-controlled:** chat and Stories are open
+  to every role, including Child / Viewer — the old Phase 1 settings
+  “Children and viewers can post Stories” and “Children and viewers
+  can set their own availability” are gone (migration in
+  `migrateState()` / `normalizeSettings()` deletes them and fills in
+  the new shape). `state.settings` now holds `rolePermissions`
+  (per role × capability: `requests`, `money`, `checkins`, `goals`,
+  `availability`; on for Admin / Adult / Member, off for Viewer by
+  default), `strictPosting` (off by default) and `strictPosters`
+  (member ids the Host picked; the Host is always allowed to start
+  posts). `can()` in `app.js` enforces it: `can("chat")` /
+  `can("story")` allow everyone unless strict posting is on and the
+  person isn't picked; `can("reply")` / `can("react")` /
+  `can("participate")` (claiming a request part, marking a goal's
+  progress) allow every member; `can("requests" | "money" |
+  "checkins" | "goals" | "availability")` read the per-role toggles.
+  The Host-only Permissions grid and strict-posting controls live in
+  circle settings (`#permGrid`, `#settingStrict`,
+  `#strictPostersList`, rendered in `renderMembers()`); non-Hosts
+  never see them. Chat messages can be replied to (a Reply button
+  sets `chatReplyTo`, shown in `#chatReplyBar`; the reply is stored
+  as `replyTo: { who, text }` on the message) and liked, and Stories
+  can be liked (`likes` arrays of account ids / local names on
+  messages and Stories). Blocked actions show a plain-language note
+  naming the Host. The Firestore rules cannot express per-role or
+  per-person limits (the `members` list can't be compared person by
+  person in rules), so those limits are enforced in the app code
+  only — see the comment in `firestore.rules`; no rule logic
+  changed, so no rule republish is needed for this rework.
 - **Tab cleanup — Stories & Check-ins split, Create composer:**
   tab order is Home, Circle, Availability, Request Board, Chat,
   Stories, Check-ins, Money, Goals. The old combined
@@ -331,4 +368,8 @@ The technical summary, for the person setting it up:
   Story, and a muted circle; and the new `firestore.rules` and
   `storage.rules` need publishing in the Console before those tests
   (the old rules will block the new join-request flow and photo
-  uploads until replaced).
+  uploads until replaced). The permissions rework also needs a live
+  check: a Child/Viewer posting chat and a Story, a Host turning a
+  capability on and off for that role, and strict posting switched
+  on with a non-selected member replying but not starting a post.
+  (No rule republish is needed for the permissions rework itself.)

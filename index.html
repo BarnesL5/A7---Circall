@@ -210,10 +210,22 @@
 
         <div id="circleSettings" hidden>
           <h3>Circle settings</h3>
-          <p class="small">Only the people who run this circle can change these.</p>
+          <p class="small">Only the person who runs this circle (the Host) can change these.</p>
           <div class="card">
-            <label class="setting-row"><input type="checkbox" id="settingStories"> Children and viewers can post Stories</label>
-            <label class="setting-row"><input type="checkbox" id="settingAvailability"> Children and viewers can set their own availability</label>
+            <h4>Permissions — who can do what</h4>
+            <p class="small">Chat and Stories are open to everyone in the circle, including children and viewers. For everything else, choose which roles can do it. Child / Viewer starts with everything off — turn things on here when you're ready.</p>
+            <div id="permGrid"></div>
+          </div>
+          <div class="card">
+            <h4>Strict groups</h4>
+            <label class="setting-row"><input type="checkbox" id="settingStrict"> Only selected members can start new posts</label>
+            <p class="small">For strict groups: only the people the Host picks can start a new chat message or a new Story. Everyone else can still reply to chat and react to posts. The Host can always post. Off by default.</p>
+            <div id="strictPostersWrap" hidden>
+              <p class="small"><strong>Who can start a new post?</strong></p>
+              <div id="strictPostersList"></div>
+            </div>
+          </div>
+          <div class="card">
             <label class="setting-row"><input type="checkbox" id="settingApproval"> Ask before someone new joins</label>
           </div>
           <div id="joinRequestsCard" class="card" hidden>
@@ -304,6 +316,7 @@
         </div>
         <input id="chatSearch" type="search" placeholder="Search chat…" class="filter-input">
         <div id="chatLog" class="chat-log"></div>
+        <p id="chatReplyBar" class="reply-bar" hidden>Replying to <strong id="chatReplyName"></strong> <button type="button" id="chatReplyCancel" class="small-btn secondary">Cancel</button></p>
         <form id="chatForm">
           <input id="chatInput" type="text" placeholder="Message the circle…" required>
           <button type="submit">Send</button>
