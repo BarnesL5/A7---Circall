@@ -17,6 +17,18 @@ working toward.
 > check were done. Do a proper trademark/domain check before any
 > app-store listing, domain purchase, or branding spend.
 
+## What’s in v2 Phase 3 — Money, complete without banks
+
+- **Who owes whom** — every expense names who paid, how much, what it was for, and who it was for. The Money tab shows live balances like “Alex owes Jordan $24”, or “Everyone is settled up” when nothing is owed. Balances update as soon as an expense is added or marked paid.
+- **Settle up / mark paid** — tap **Settle up** next to a balance, enter how much was paid back, and mark it paid. Part payments are allowed — the balance drops by that amount. Both people see the same record, with the date it was paid back, under “Paid back”.
+- **Fairer splits** — beyond an even split: by shares (e.g. Alex covers 2 shares, Jordan 1), by percent (e.g. 60 / 40), by exact amounts, and for a few people only — tick who the expense was for, not everyone.
+- **Repeating expenses** — rent share, streaming, or a regular grocery run can repeat weekly or monthly. The record appears automatically on its date. It never charges anyone — it only adds the record so the balance stays current.
+- **Summaries and export** — categories (groceries, transport, home, eating out, and more), a monthly total per category, a monthly summary per person (paid, owed, balance), and a **Download as a spreadsheet (CSV)** button for the whole money log, settlements, and current balances.
+- **No banks, by design** — no bank accounts are connected, no card details are stored, and no money moves inside Circall. People pay each other however they already do; Circall only keeps the agreed record. The Money tab says so in plain words.
+- **Old entries carry over** — expenses from v1 / Phase 2 (even split, no category) are kept and shown with the same balances: they are given the “Other” category and an even split over the circle’s members when the app first opens them. Nothing is wiped.
+- **Who can add money** — adding money, repeating expenses, and marking paid follow the Host’s per-role permissions (on for Admin / Adult / Member, off for Child / Viewer by default; the Host can change it). If your role can’t do it, the app says so in plain words.
+- **No rule change needed for Phase 3** — money entries, balances, and settlements live in the circle document, which the existing Firestore rules already cover, so there is nothing new to publish in the Console for this phase.
+
 ## What’s in v2 Phase 2 — Usable day to day
 
 - **Invites by link and by code** — the people who run a circle can copy an invite link and send it by text, email, or any chat app. The person opens it, signs in with Google, and lands on the join screen for that circle. The 6-letter code still works too. A circle can be set to “Ask before someone new joins” — the person sends a request, and an Admin or Adult approves or declines it in the app. Links and codes can be reset by an Admin at any time.
@@ -351,6 +363,31 @@ The technical summary, for the person setting it up:
   names and kinds) for the switcher; the circle currently open is
   under `circall-webapp-shared-v1`.
 
+- **v2 Phase 3 — Money, complete without banks:** money entries now
+  carry `category`, `split` (`{ type: "even" | "shares" | "percent" |
+  "exact", for: [names], detail: { name: number } }`) and a computed
+  `owedBy` map (`{ name: amount }`); balances are derived in
+  `moneyBalances()` from entries minus `moneySettlements` (`{ id,
+  from, to, amount, at }`), so no separate balance is stored and
+  both sides always agree. Repeating expenses live in
+  `moneyRecurring` (`{ what, amount, paidBy, category, frequency:
+  "weekly" | "monthly", nextDate: "YYYY-MM-DD", active, split }`);
+  `postDueRecurring()` posts due ones (advancing `nextDate` each
+  time, capped at 53 posts per call) and runs at the top of
+  `renderMoney()`. Old entries are migrated in `migrateState()` via
+  `normalizeMoneyEntry()` (category "Other", even split over the
+  circle's members). All three lists travel in the circle document
+  (`toFirestoreDoc` / `fromFirestoreDoc`), so shared circles sync
+  them the same way as the rest of the circle and local-only circles
+  keep them in localStorage — no Firestore rule change was needed.
+  Adding money, repeating expenses, and marking paid are gated by
+  `can("money")` (the Host's per-role `money` permission). CSV
+  export is `buildMoneyCsv()` (pure) + `downloadMoneyCsv()` (Blob
+  download, guarded when Blob is unavailable). The Request Board
+  badge (`#helpBadge`) is hidden when there are 0 unclaimed parts
+  (`badge.hidden = !n` in `renderHelp()`), and shows the count
+  otherwise.
+
 ## What’s NOT done yet
 
 - Real scheduled email summaries (Phase 2) — the summary choice and
@@ -358,8 +395,9 @@ The technical summary, for the person setting it up:
   needs a scheduled backend step (a later addition, not a Cloud
   Functions setup in this version).
 - Phone push notifications (Phase 4) — “What’s new” is in-app only.
-- Money balances and settle-up (Phase 3) — the money tab is still a
-  simple log with an even split; no bank connections, by design.
+- Money balances and settle-up (Phase 3) — built: balances, settle-up
+  with part payments, fairer splits, repeating expenses, summaries
+  and CSV export, all without banks.
 - Google Calendar sync, installable app, and offline reading
   (Phase 4) — not built yet.
 - No mobile app — this is a webapp on purpose, before any app work.

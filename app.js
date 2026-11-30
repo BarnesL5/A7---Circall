@@ -1,4 +1,4 @@
-// Circall — webapp v2 Phase 2: Usable day to day (Phase 1 foundations kept)
+// Circall — webapp v2 Phase 3: Money, complete without banks (Phases 1–2 kept)
 // --------------------------------------------------------
 // - There is NO sample family and NO pre-filled data. The app starts
 //   empty. On first load you create your own circle, then add your
@@ -268,6 +268,8 @@ function emptyState() {
     checkins: [],
     stories: [],
     money: [],
+    moneySettlements: [], // { id, from, to, amount, at } — money paid back, Phase 3
+    moneyRecurring: [], // { id, what, amount, paidBy, category, frequency, nextDate, active, split } — Phase 3
     goals: [],
     nextId: 1
   };
@@ -421,6 +423,21 @@ function migrateState(s) {
   (s.stories || []).forEach(function (st) {
     if (!Array.isArray(st.likes)) { st.likes = []; changed = true; }
   });
+  // Phase 3 money: settlements and repeating expenses are new lists.
+  if (!Array.isArray(s.moneySettlements)) { s.moneySettlements = []; changed = true; }
+  if (!Array.isArray(s.moneyRecurring)) { s.moneyRecurring = []; changed = true; }
+  // Older money entries (v1 / Phase 2) were a simple even split with
+  // no category. They keep working: give them a category and work
+  // out who owes what from an even split over the circle's members,
+  // so old entries still show the right balances. Nothing is wiped.
+  (s.money || []).forEach(function (m) {
+    if (normalizeMoneyEntry(m, s.members)) changed = true;
+  });
+  (s.moneyRecurring || []).forEach(function (r) {
+    if (r.active === undefined) { r.active = true; changed = true; }
+    if (!r.category) { r.category = "Other"; changed = true; }
+    if (!r.split) { r.split = { type: "even", for: moneyMemberNames(s.members) }; changed = true; }
+  });
   // The creator / owner is Admin.
   if (s.circle) {
     const ownerUid = s.circle.ownerUid || (currentUser ? currentUser.uid : null);
@@ -507,6 +524,8 @@ function toFirestoreDoc(s) {
     checkins: s.checkins || [],
     stories: s.stories || [],
     money: s.money || [],
+    moneySettlements: s.moneySettlements || [],
+    moneyRecurring: s.moneyRecurring || [],
     goals: s.goals || [],
     nextId: s.nextId || 1,
     updatedAt: firebase.firestore.FieldValue.serverTimestamp()
@@ -539,6 +558,8 @@ function fromFirestoreDoc(docId, data) {
   s.checkins = Array.isArray(data.checkins) ? data.checkins : [];
   s.stories = Array.isArray(data.stories) ? data.stories : [];
   s.money = Array.isArray(data.money) ? data.money : [];
+  s.moneySettlements = Array.isArray(data.moneySettlements) ? data.moneySettlements : [];
+  s.moneyRecurring = Array.isArray(data.moneyRecurring) ? data.moneyRecurring : [];
   s.goals = Array.isArray(data.goals) ? data.goals : [];
   s.nextId = data.nextId || 1;
   s.you = state.you || (currentUser && currentUser.displayName ? currentUser.displayName : "");
@@ -1294,12 +1315,16 @@ function renderHome() {
   if (sub) sub.textContent = state.circle ? (state.circle.kind + " circle · " + state.members.length + " member" + (state.members.length === 1 ? "" : "s") + " · " + (sharedMode ? "Shared" : "Only on this device")) : "";
   const open = unclaimedCount();
   const total = state.money.reduce(function (sum, m) { return sum + Number(m.amount); }, 0);
-  const perPerson = state.members.length ? total / state.members.length : 0;
+  const balances = moneyBalances();
+  const moneyLine = balances.pairwise.length
+    ? esc(balances.pairwise[0].from) + " owes " + esc(balances.pairwise[0].to) + " " + money(balances.pairwise[0].amount) +
+      (balances.pairwise.length > 1 ? " · " + (balances.pairwise.length - 1) + " more" : "")
+    : "Everyone is settled up";
   const el = document.getElementById("homeSummary");
   if (el) {
     el.innerHTML =
       '<div class="card summary-card"><p class="summary-num">' + open + '</p><p class="summary-label">Open request parts</p><p class="small">' + state.helpRequests.length + ' request' + (state.helpRequests.length === 1 ? "" : "s") + ' on the Request Board</p></div>' +
-      '<div class="card summary-card"><p class="summary-num">' + money(total) + '</p><p class="summary-label">Spent so far</p><p class="small">' + money(perPerson) + ' each if split evenly</p></div>' +
+      '<div class="card summary-card"><p class="summary-num">' + money(total) + '</p><p class="summary-label">Spent so far</p><p class="small">' + moneyLine + '</p></div>' +
       '<div class="card summary-card"><p class="summary-num">' + state.members.length + '</p><p class="summary-label">Members</p><p class="small">' + state.members.filter(function (m) { return !m.pending; }).length + ' joined · ' + state.members.filter(function (m) { return m.pending; }).length + ' not yet joined</p></div>' +
       '<div class="card summary-card"><p class="summary-num">' + state.goals.length + '</p><p class="summary-label">Goals</p><p class="small">' + state.goals.filter(function (g) { return g.current >= g.target; }).length + ' reached</p></div>';
   }
@@ -1524,7 +1549,13 @@ function unclaimedCount() {
 function renderHelp() {
   const badge = document.getElementById("helpBadge");
   const n = unclaimedCount();
-  badge.textContent = n ? String(n) : "";
+  if (badge) {
+    badge.textContent = n ? String(n) : "";
+    // No unclaimed parts: hide the badge completely, so it doesn't
+    // sit there as an empty dot. It comes back with the count as
+    // soon as there is something new to claim.
+    badge.hidden = !n;
+  }
   // Suggested time: slots where at least two members are usually free.
   const whenSel = document.getElementById("helpWhen");
   if (whenSel) {
@@ -1624,17 +1655,380 @@ function renderStories() {
     : "<p>No Stories yet — tap “Create a post” above to share your first one.</p>";
 }
 
+// --- Phase 3 money: who owes whom, without banks ---
+// Circall only keeps the record. No bank is connected, no card is
+// stored, and no money moves inside the app — people pay each other
+// however they already do, and mark it paid here.
+var MONEY_CATEGORIES = ["Groceries", "Transport", "Home", "Eating out", "Streaming & bills", "Health", "Gifts", "Travel", "Other"];
+
+function toCents(n) { return Math.round(Number(n || 0) * 100); }
+function fromCents(c) { return c / 100; }
+function moneyMemberNames(members) {
+  return (members || []).map(function (m) { return memberDisplayName(m); }).filter(Boolean);
+}
+// Work out, in cents, what each person owes for one expense, from
+// its split. Split types: even, shares, percent, exact. Rounding
+// leftovers go to the largest share (or the first person, for even),
+// so the shares always add up to the full amount.
+function computeShares(amount, split) {
+  const cents = toCents(amount);
+  const people = (split && Array.isArray(split.for) && split.for.length ? split.for : []);
+  const out = {};
+  if (!people.length || cents <= 0) return out;
+  if (!split || split.type === "even") {
+    const each = Math.floor(cents / people.length);
+    let rest = cents - each * people.length;
+    people.forEach(function (p, i) { out[p] = each + (rest > 0 && i === 0 ? rest : 0); });
+    return out;
+  }
+  const detail = (split && split.detail) || {};
+  if (split.type === "shares") {
+    let totalShares = 0;
+    people.forEach(function (p) { totalShares += Number(detail[p]) || 0; });
+    if (totalShares <= 0) return computeShares(amount, { type: "even", for: people });
+    let assigned = 0; let biggest = people[0];
+    people.forEach(function (p) {
+      const share = Math.round(cents * (Number(detail[p]) || 0) / totalShares);
+      out[p] = share; assigned += share;
+      if ((Number(detail[p]) || 0) > (Number(detail[biggest]) || 0)) biggest = p;
+    });
+    out[biggest] += cents - assigned;
+    return out;
+  }
+  if (split.type === "percent") {
+    let assigned = 0; let biggest = people[0];
+    people.forEach(function (p) {
+      const share = Math.round(cents * (Number(detail[p]) || 0) / 100);
+      out[p] = share; assigned += share;
+      if ((Number(detail[p]) || 0) > (Number(detail[biggest]) || 0)) biggest = p;
+    });
+    out[biggest] += cents - assigned;
+    return out;
+  }
+  if (split.type === "exact") {
+    let assigned = 0; let biggest = people[0];
+    people.forEach(function (p) {
+      const share = toCents(detail[p]);
+      out[p] = share; assigned += share;
+      if (share > (out[biggest] || 0) && p !== biggest) biggest = p;
+    });
+    // Exact amounts should add up to the total; if they are a few
+    // cents out (rounding), put the difference on the largest share.
+    out[biggest] += cents - assigned;
+    return out;
+  }
+  return computeShares(amount, { type: "even", for: people });
+}
+// Fill in the Phase 3 fields on one money entry. Returns true if
+// anything was added (used by migration; new entries already have them).
+function normalizeMoneyEntry(m, members) {
+  let changed = false;
+  if (!m.category) { m.category = "Other"; changed = true; }
+  if (!m.split || !Array.isArray(m.split.for) || !m.split.for.length) {
+    const people = moneyMemberNames(members);
+    m.split = { type: "even", for: people.length ? people : [m.paidBy] };
+    changed = true;
+  }
+  if (!m.owedBy) {
+    m.owedBy = {};
+    const shares = computeShares(m.amount, m.split);
+    Object.keys(shares).forEach(function (p) { m.owedBy[p] = fromCents(shares[p]); });
+    changed = true;
+  }
+  return changed;
+}
+// "2026-11-30" in local time, for repeating expenses.
+function moneyTodayStr() {
+  const d = new Date();
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+function moneyDateStr(ts) {
+  const d = new Date(ts);
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+function moneyAddToDate(dateStr, frequency) {
+  const parts = String(dateStr || "").split("-");
+  const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  if (frequency === "weekly") d.setDate(d.getDate() + 7);
+  else d.setMonth(d.getMonth() + 1);
+  return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
+// Balances for the whole circle, from entries minus what was paid
+// back. pairwise: [{ from, to, amount }] — "from owes to amount".
+// net[name]: positive means the circle owes them, negative means
+// they owe the circle. paid[name] / owed[name] are lifetime totals.
+function moneyBalances() {
+  const pair = {}; // "debtor|creditor" -> cents owed
+  const paid = {}; const owed = {};
+  function addPair(debtor, creditor, cents) {
+    if (!debtor || !creditor || debtor === creditor || !cents) return;
+    const key = debtor + "|" + creditor;
+    pair[key] = (pair[key] || 0) + cents;
+    if (pair[key] <= 0) delete pair[key];
+  }
+  (state.money || []).forEach(function (m) {
+    const amt = Number(m.amount) || 0;
+    paid[m.paidBy] = (paid[m.paidBy] || 0) + amt;
+    const shares = m.owedBy || computeShares(m.amount, m.split);
+    Object.keys(shares).forEach(function (p) {
+      const cents = toCents(shares[p]);
+      owed[p] = (owed[p] || 0) + fromCents(cents);
+      addPair(p, m.paidBy, cents);
+    });
+  });
+  (state.moneySettlements || []).forEach(function (s) {
+    const cents = toCents(s.amount);
+    // "from" paid "to" back: what from owes to drops by that amount.
+    const key = s.from + "|" + s.to;
+    const rev = s.to + "|" + s.from;
+    if (pair[key]) {
+      pair[key] -= cents;
+      if (pair[key] <= 0) {
+        if (pair[key] < 0) pair[rev] = (pair[rev] || 0) - pair[key];
+        delete pair[key];
+      }
+    } else {
+      // Paid back more than was owed (or the entry is gone): the
+      // other way round is now owed.
+      pair[rev] = (pair[rev] || 0) + cents;
+    }
+  });
+  const pairwise = Object.keys(pair).map(function (key) {
+    const parts = key.split("|");
+    return { from: parts[0], to: parts[1], amount: fromCents(pair[key]) };
+  }).filter(function (b) { return b.amount > 0.005; })
+    .sort(function (a, b) { return b.amount - a.amount; });
+  const net = {};
+  Object.keys(paid).concat(Object.keys(owed)).forEach(function (p) {
+    net[p] = Math.round(((paid[p] || 0) - (owed[p] || 0)) * 100) / 100;
+  });
+  // Settlements move money between people but don't change what was
+  // spent; the pairwise list above already reflects them.
+  return { pairwise: pairwise, net: net, paid: paid, owed: owed };
+}
+// Monthly summary for one month ("YYYY-MM"): per person, what they
+// paid, what they owed, and their balance that month (settlements
+// in that month count as paid back).
+function moneyMonthlySummary(monthStr) {
+  const people = {};
+  function person(p) {
+    if (!people[p]) people[p] = { name: p, paid: 0, owed: 0, settled: 0, balance: 0 };
+    return people[p];
+  }
+  (state.money || []).forEach(function (m) {
+    if (monthStr && moneyMonthOf(m) !== monthStr) return;
+    person(m.paidBy).paid += Number(m.amount) || 0;
+    const shares = m.owedBy || computeShares(m.amount, m.split);
+    Object.keys(shares).forEach(function (p) { person(p).owed += Number(shares[p]) || 0; });
+  });
+  (state.moneySettlements || []).forEach(function (s) {
+    if (monthStr && moneyDateStr(s.at).slice(0, 7) !== monthStr) return;
+    person(s.from).settled += Number(s.amount) || 0;
+    person(s.to).settled -= Number(s.amount) || 0;
+  });
+  return Object.keys(people).map(function (p) {
+    const row = people[p];
+    row.balance = Math.round((row.paid - row.owed + row.settled) * 100) / 100;
+    row.paid = Math.round(row.paid * 100) / 100;
+    row.owed = Math.round(row.owed * 100) / 100;
+    row.settled = Math.round(row.settled * 100) / 100;
+    return row;
+  }).sort(function (a, b) { return a.name.localeCompare(b.name); });
+}
+// Totals per category for one month ("YYYY-MM", or "" for all time).
+function moneyCategoryTotals(monthStr) {
+  const totals = {};
+  (state.money || []).forEach(function (m) {
+    if (monthStr && moneyMonthOf(m) !== monthStr) return;
+    const cat = m.category || "Other";
+    totals[cat] = (totals[cat] || 0) + (Number(m.amount) || 0);
+  });
+  return Object.keys(totals).map(function (cat) {
+    return { category: cat, total: Math.round(totals[cat] * 100) / 100 };
+  }).sort(function (a, b) { return b.total - a.total; });
+}
+// Repeating expenses: post any that are due, and move each one on
+// to its next date. This only adds the record — it never charges
+// anyone or moves any money. Idempotent: a posted entry moves the
+// next date forward, so calling it again does not post it twice.
+function postDueRecurring() {
+  if (!state.circle || !Array.isArray(state.moneyRecurring)) return;
+  const today = moneyTodayStr();
+  let posted = false;
+  state.moneyRecurring.forEach(function (r) {
+    if (!r.active || !r.nextDate) return;
+    let guard = 0;
+    while (r.nextDate <= today && guard < 53) {
+      guard++;
+      const entry = {
+        id: state.nextId++,
+        what: r.what,
+        amount: r.amount,
+        paidBy: r.paidBy,
+        category: r.category || "Other",
+        split: r.split || { type: "even", for: moneyMemberNames(state.members) },
+        at: Date.now(),
+        recurringId: r.id
+      };
+      normalizeMoneyEntry(entry, state.members);
+      state.money.push(entry);
+      logActivity("money", "Repeating: " + r.what + " — " + money(r.amount) + " paid by " + r.paidBy);
+      r.nextDate = moneyAddToDate(r.nextDate, r.frequency || "monthly");
+      posted = true;
+    }
+  });
+  if (posted) save(state);
+}
+// Split detail box: "Alex:2, Jordan:1" (shares), "Alex:60, Jordan:40"
+// (percent) or "Alex:24.50, Jordan:10" (exact amounts). Returns the
+// map, or null (and shows a plain note) when it doesn't add up.
+function parseSplitDetail(text, type, people) {
+  const detail = {};
+  const raw = String(text || "").trim();
+  if (!raw) return null;
+  raw.split(",").forEach(function (bit) {
+    const i = bit.lastIndexOf(":");
+    if (i < 0) return;
+    const name = bit.slice(0, i).trim();
+    const val = parseFloat(bit.slice(i + 1));
+    if (name && !isNaN(val)) detail[name] = val;
+  });
+  const missing = people.filter(function (p) { return detail[p] === undefined; });
+  if (missing.length) {
+    showNotice("Add a " + (type === "shares" ? "share" : type === "percent" ? "percent" : "amount") + " for " + missing.join(", ") + " too.");
+    return null;
+  }
+  return detail;
+}
+function splitDetailHint(type) {
+  if (type === "shares") return "Shares, e.g. Alex:2, Jordan:1 — Alex covers two shares, Jordan one.";
+  if (type === "percent") return "Percents that add to 100, e.g. Alex:60, Jordan:40.";
+  if (type === "exact") return "Exact amounts that add to the total, e.g. Alex:24.50, Jordan:10.";
+  return "Split evenly between everyone ticked below.";
+}
+function updateMoneySplitUI() {
+  const sel = document.getElementById("moneySplitType");
+  const detail = document.getElementById("moneySplitDetail");
+  const hint = document.getElementById("moneySplitHint");
+  if (!sel) return;
+  const type = sel.value || "even";
+  if (detail) {
+    detail.hidden = type === "even";
+    detail.placeholder = type === "shares" ? "Alex:2, Jordan:1" : type === "percent" ? "Alex:60, Jordan:40" : "Alex:24.50, Jordan:10";
+  }
+  if (hint) hint.textContent = splitDetailHint(type);
+}
+// The people ticked in the "For" list on the add-expense form.
+// Falls back to everyone in the circle.
+function moneyForPeople() {
+  const names = moneyMemberNames(state.members);
+  if (typeof document === "undefined") return names;
+  const boxes = document.querySelectorAll("#moneyForList input[type=checkbox]:checked");
+  if (boxes && boxes.length) {
+    const picked = [];
+    boxes.forEach(function (b) { if (b.dataset && b.dataset.moneyFor) picked.push(b.dataset.moneyFor); });
+    if (picked.length) return picked;
+  }
+  return names;
+}
+// Settle-up form state (which balance is being paid back).
+let settleFrom = "";
+let settleTo = "";
+let settleBalance = 0;
+function openSettleForm(from, to, amount) {
+  if (!can("money")) return deny("Your role in this circle can't mark money as paid yet. Ask the Host if you need it changed.");
+  settleFrom = from; settleTo = to; settleBalance = amount;
+  const form = document.getElementById("moneySettleForm");
+  const text = document.getElementById("settleText");
+  const amt = document.getElementById("settleAmount");
+  if (text) text.textContent = from + " owes " + to + " " + money(amount) + ". How much was paid back?";
+  if (amt) { amt.value = amount.toFixed(2); amt.max = amount.toFixed(2); }
+  if (form) form.hidden = false;
+  if (form && form.scrollIntoView) form.scrollIntoView();
+}
+// The money log as a spreadsheet file (CSV). Pure — no download,
+// so it can be tested and reused.
+function buildMoneyCsv() {
+  function q(v) { return '"' + String(v === undefined || v === null ? "" : v).replace(/"/g, '""') + '"'; }
+  const lines = [];
+  lines.push(["Date", "What", "Category", "Paid by", "Amount", "Split", "Owed by"].map(q).join(","));
+  state.money.slice().sort(function (a, b) { return (a.at || 0) - (b.at || 0); }).forEach(function (m) {
+    const owed = Object.keys(m.owedBy || {}).map(function (p) { return p + " " + money(m.owedBy[p]); }).join("; ");
+    lines.push([
+      m.at ? moneyDateStr(m.at) : "", m.what, m.category || "Other", m.paidBy,
+      (Number(m.amount) || 0).toFixed(2),
+      (m.split && m.split.type) || "even", owed
+    ].map(q).join(","));
+  });
+  lines.push("");
+  lines.push(["Settlements — money paid back"].map(q).join(","));
+  lines.push(["Date", "From", "To", "Amount"].map(q).join(","));
+  (state.moneySettlements || []).slice().sort(function (a, b) { return (a.at || 0) - (b.at || 0); }).forEach(function (s) {
+    lines.push([s.at ? moneyDateStr(s.at) : "", s.from, s.to, (Number(s.amount) || 0).toFixed(2)].map(q).join(","));
+  });
+  lines.push("");
+  lines.push(["Who owes whom now"].map(q).join(","));
+  lines.push(["From", "To", "Amount"].map(q).join(","));
+  moneyBalances().pairwise.forEach(function (b) {
+    lines.push([b.from, b.to, b.amount.toFixed(2)].map(q).join(","));
+  });
+  return lines.join("\n");
+}
+function downloadMoneyCsv() {
+  const csv = buildMoneyCsv();
+  if (typeof Blob === "undefined" || typeof URL === "undefined" || !URL.createObjectURL) {
+    showNotice("Couldn't download the file on this device — try again in the browser.");
+    return;
+  }
+  const blob = new Blob([csv], { type: "text/csv" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "circall-money.csv";
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
+}
+
 function moneyMonthOf(m) {
   if (!m.at) return "";
   const d = new Date(m.at);
   return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
 }
 function renderMoney() {
+  postDueRecurring();
   const total = state.money.reduce(function (sum, m) { return sum + Number(m.amount); }, 0);
-  const perPerson = state.members.length ? total / state.members.length : 0;
-  document.getElementById("moneySummary").innerHTML =
-    '<div class="card"><strong>Total spent: ' + money(total) + '</strong><br>' +
-    'Even split (' + state.members.length + ' people): ' + money(perPerson) + ' each</div>';
+  const balances = moneyBalances();
+  const canAdd = can("money");
+  const summaryEl = document.getElementById("moneySummary");
+  if (summaryEl) {
+    let html = '<div class="card"><strong>Total spent: ' + money(total) + '</strong><br>' +
+      '<span class="small">No bank accounts, no card details — pay each other however you already do. Circall only keeps the record.</span></div>';
+    html += '<div class="card"><h3>Who owes whom</h3>';
+    if (balances.pairwise.length) {
+      html += balances.pairwise.map(function (b) {
+        return '<p class="balance-row"><strong>' + esc(b.from) + ' owes ' + esc(b.to) + ' ' + money(b.amount) + '</strong>' +
+          (canAdd ? ' <button type="button" class="small-btn" data-settle="' + esc(b.from) + '|' + esc(b.to) + '">Settle up</button>' : "") + '</p>';
+      }).join("");
+      if (!canAdd) html += '<p class="small">Only people who can add money can mark a payment as paid. Ask the Host if you need it changed.</p>';
+    } else {
+      html += '<p class="settled">Everyone is settled up.</p>';
+    }
+    html += '</div>';
+    summaryEl.innerHTML = html;
+  }
+  // "For" checkboxes: who this expense is for (a subset is fine).
+  const forList = document.getElementById("moneyForList");
+  if (forList) {
+    const names = moneyMemberNames(state.members);
+    forList.innerHTML = names.length
+      ? names.map(function (n) {
+          return '<label><input type="checkbox" data-money-for="' + esc(n) + '" checked> ' + esc(n) + '</label>';
+        }).join("")
+      : '<span class="small">Add members first, then tick who this was for.</span>';
+  }
+  updateMoneySplitUI();
   const personSel = document.getElementById("moneyPerson");
   if (personSel) {
     const people = [];
@@ -1657,12 +2051,65 @@ function renderMoney() {
     if (moneyMonth && moneyMonthOf(m) !== moneyMonth) return false;
     return true;
   });
-  document.getElementById("moneyLog").innerHTML = shown.length
-    ? shown.map(function (m) {
-        return '<div class="card">' + esc(m.what) + ' — <strong>' + money(m.amount) +
-          '</strong> <span class="small">paid by ' + esc(m.paidBy) + '</span></div>';
-      }).join("")
-    : (state.money.length ? "<p>Nothing matches those filters.</p>" : "<p>No expenses yet — add the first one below.</p>");
+  const logEl = document.getElementById("moneyLog");
+  if (logEl) {
+    logEl.innerHTML = shown.length
+      ? shown.slice().reverse().map(function (m) {
+          const owed = Object.keys(m.owedBy || {}).map(function (p) { return esc(p) + " " + money(m.owedBy[p]); }).join(", ");
+          return '<div class="card"><strong>' + esc(m.what) + '</strong> — <strong>' + money(m.amount) +
+            '</strong> <span class="small">paid by ' + esc(m.paidBy) + (m.category ? ' · ' + esc(m.category) : "") +
+            (m.at ? ' · ' + new Date(m.at).toLocaleDateString() : "") + '</span>' +
+            (owed ? '<p class="small">Owed: ' + owed + '</p>' : "") + '</div>';
+        }).join("")
+      : (state.money.length ? "<p>Nothing matches those filters.</p>" : "<p>No expenses yet — add the first one below.</p>");
+  }
+  // Money paid back.
+  const settleEl = document.getElementById("moneySettlements");
+  if (settleEl) {
+    settleEl.innerHTML = (state.moneySettlements || []).length
+      ? state.moneySettlements.slice().reverse().map(function (s) {
+          return '<div class="card"><strong>' + esc(s.from) + ' paid ' + esc(s.to) + ' ' + money(s.amount) + '</strong>' +
+            (s.at ? ' <span class="small">' + new Date(s.at).toLocaleDateString() + '</span>' : "") + '</div>';
+        }).join("")
+      : "<p class=\"small\">Nothing paid back yet.</p>";
+  }
+  // Repeating expenses.
+  const recEl = document.getElementById("moneyRecurringList");
+  if (recEl) {
+    const active = (state.moneyRecurring || []).filter(function (r) { return r.active; });
+    recEl.innerHTML = active.length
+      ? active.map(function (r) {
+          return '<div class="card"><strong>' + esc(r.what) + '</strong> — <strong>' + money(r.amount) + '</strong>' +
+            ' <span class="small">paid by ' + esc(r.paidBy) + ' · ' + esc(r.frequency || "monthly") +
+            ' · next on ' + esc(r.nextDate || "") + '</span>' +
+            (canAdd ? ' <button type="button" class="small-btn secondary" data-stop-recurring="' + r.id + '">Stop</button>' : "") + '</div>';
+        }).join("")
+      : "<p class=\"small\">No repeating expenses yet — rent share, streaming, or a regular grocery run, for example.</p>";
+  }
+  // Summaries: per category and per person, for the month filter
+  // (or all time when no month is picked).
+  const sumEl = document.getElementById("moneySummaries");
+  if (sumEl) {
+    const monthLabel = moneyMonth ? moneyMonth : "All time";
+    const cats = moneyCategoryTotals(moneyMonth);
+    const rows = moneyMonthlySummary(moneyMonth);
+    let html = '<div class="card"><h3>' + esc(monthLabel) + ' by category</h3>' +
+      (cats.length
+        ? cats.map(function (c) { return '<p class="part"><span>' + esc(c.category) + '</span><strong>' + money(c.total) + '</strong></p>'; }).join("")
+        : '<p class="small">No expenses in this period yet.</p>') + '</div>';
+    html += '<div class="card"><h3>' + esc(monthLabel) + ' per person</h3>';
+    if (rows.length) {
+      html += '<div class="table-wrap"><table class="money-table"><thead><tr><th>Person</th><th>Paid</th><th>Owed</th><th>Balance</th></tr></thead><tbody>' +
+        rows.map(function (r) {
+          return '<tr><td>' + esc(r.name) + '</td><td>' + money(r.paid) + '</td><td>' + money(r.owed) + '</td><td>' +
+            (r.balance > 0.005 ? 'Owed ' + money(r.balance) : r.balance < -0.005 ? 'Owes ' + money(-r.balance) : 'Settled up') + '</td></tr>';
+        }).join("") + '</tbody></table></div>';
+    } else {
+      html += '<p class="small">No money in this period yet.</p>';
+    }
+    html += '</div>';
+    sumEl.innerHTML = html;
+  }
 }
 
 function renderGoals() {
@@ -1698,6 +2145,7 @@ function applyPermissions() {
   }
   gate("helpForm", "helpNote", can("requests"), "Your role in this circle can't post requests yet. " + askHost);
   gate("moneyForm", "moneyNote", can("money"), "Your role in this circle can't add money entries yet. " + askHost);
+  gate("moneyRecurringForm", "moneyRecurringNote", can("money"), "Your role in this circle can't add money entries yet. " + askHost);
   gate("goalForm", "goalNote", can("goals"), "Your role in this circle can't add goals yet. " + askHost);
   gate("availExceptionForm", "availPermNote", can("availability"), "Your role in this circle can't set availability yet. " + askHost);
   gate("checkinForm", null, can("checkins"));
@@ -1760,6 +2208,21 @@ document.addEventListener("click", function (e) {
     helpFilter = t.dataset.helpFilter;
     document.querySelectorAll("[data-help-filter]").forEach(function (b) { b.classList.toggle("active", b === t); });
     renderHelp();
+    return;
+  }
+  // Phase 3 money: Settle up on a balance, and stop a repeating expense.
+  if (t.matches("[data-settle]")) {
+    const parts = String(t.dataset.settle || "").split("|");
+    if (parts.length === 2) {
+      const bal = moneyBalances().pairwise.find(function (b) { return b.from === parts[0] && b.to === parts[1]; });
+      if (bal) openSettleForm(bal.from, bal.to, bal.amount);
+    }
+    return;
+  }
+  if (t.matches("[data-stop-recurring]")) {
+    if (!can("money")) return deny("Your role in this circle can't change money entries yet. Ask the Host if you need it changed.");
+    const r = (state.moneyRecurring || []).find(function (x) { return x.id === Number(t.dataset.stopRecurring); });
+    if (r) { r.active = false; logActivity("money", "Stopped repeating: " + r.what); save(state); renderMoney(); renderHome(); }
     return;
   }
   if (t.matches("[data-avail-cell]")) {
@@ -2274,15 +2737,82 @@ onSubmit("moneyForm", function () {
   if (!can("money")) return deny("Your role in this circle can't add money entries yet. Ask the Host if you need it changed.");
   const what = document.getElementById("moneyWhat").value.trim();
   const amount = parseFloat(document.getElementById("moneyAmount").value) || 0;
-  const paidBy = document.getElementById("moneyWho").value.trim();
-  state.money.push({
+  const paidBy = document.getElementById("moneyWho").value.trim() || myDisplayName();
+  if (!what || amount <= 0 || !paidBy) { showNotice("Add what it was for, how much, and who paid."); return; }
+  const category = document.getElementById("moneyCategory") ? document.getElementById("moneyCategory").value : "Other";
+  const splitType = document.getElementById("moneySplitType") ? document.getElementById("moneySplitType").value : "even";
+  const people = moneyForPeople();
+  if (!people.length) { showNotice("Tick who this expense was for first."); return; }
+  const split = { type: splitType, for: people };
+  if (splitType !== "even") {
+    const detailEl = document.getElementById("moneySplitDetail");
+    const detail = parseSplitDetail(detailEl ? detailEl.value : "", splitType, people);
+    if (!detail) return;
+    if (splitType === "percent") {
+      const sum = people.reduce(function (s, p) { return s + (Number(detail[p]) || 0); }, 0);
+      if (Math.abs(sum - 100) > 0.01) { showNotice("Percents need to add to 100 — right now they add to " + sum + "."); return; }
+    }
+    if (splitType === "exact") {
+      const sum = people.reduce(function (s, p) { return s + (Number(detail[p]) || 0); }, 0);
+      if (Math.abs(sum - amount) > 0.01) { showNotice("Exact amounts need to add to " + money(amount) + " — right now they add to " + money(sum) + "."); return; }
+    }
+    split.detail = detail;
+  }
+  const entry = {
     id: state.nextId++,
     what: what,
     amount: amount,
     paidBy: paidBy,
+    category: category,
+    split: split,
+    at: Date.now()
+  };
+  normalizeMoneyEntry(entry, state.members);
+  state.money.push(entry);
+  logActivity("money", what + " — " + money(amount) + " paid by " + paidBy);
+});
+
+onSubmit("moneyRecurringForm", function () {
+  if (!can("money")) return deny("Your role in this circle can't add money entries yet. Ask the Host if you need it changed.");
+  const what = document.getElementById("recWhat").value.trim();
+  const amount = parseFloat(document.getElementById("recAmount").value) || 0;
+  const paidBy = document.getElementById("recWho").value.trim() || myDisplayName();
+  if (!what || amount <= 0 || !paidBy) { showNotice("Add what it is, how much, and who pays it."); return; }
+  const startEl = document.getElementById("recStart");
+  const start = (startEl && startEl.value) ? startEl.value : moneyTodayStr();
+  state.moneyRecurring.push({
+    id: state.nextId++,
+    what: what,
+    amount: amount,
+    paidBy: paidBy,
+    category: document.getElementById("recCategory") ? document.getElementById("recCategory").value : "Other",
+    frequency: document.getElementById("recFreq") ? document.getElementById("recFreq").value : "monthly",
+    nextDate: start,
+    active: true,
+    split: { type: "even", for: moneyMemberNames(state.members) }
+  });
+  logActivity("money", "Repeating expense added: " + what + " — " + money(amount) + " " + (document.getElementById("recFreq") ? document.getElementById("recFreq").value : "monthly"));
+  // If the first date is today or past, the entry appears straight away.
+  postDueRecurring();
+});
+
+onSubmit("moneySettleForm", function () {
+  if (!can("money")) return deny("Your role in this circle can't mark money as paid yet. Ask the Host if you need it changed.");
+  if (!settleFrom || !settleTo) { showNotice("Pick a balance to settle first — tap Settle up next to it."); return; }
+  const amount = parseFloat(document.getElementById("settleAmount").value) || 0;
+  if (amount <= 0) { showNotice("Enter how much was paid back."); return; }
+  if (amount > settleBalance + 0.01) { showNotice(settleFrom + " only owes " + money(settleBalance) + " — enter that amount or less."); return; }
+  state.moneySettlements.push({
+    id: state.nextId++,
+    from: settleFrom,
+    to: settleTo,
+    amount: Math.round(amount * 100) / 100,
     at: Date.now()
   });
-  logActivity("money", what + " — " + money(amount) + " paid by " + paidBy);
+  logActivity("money", settleFrom + " paid " + settleTo + " " + money(amount));
+  const form = document.getElementById("moneySettleForm");
+  if (form) form.hidden = true;
+  settleFrom = ""; settleTo = ""; settleBalance = 0;
 });
 
 onSubmit("goalForm", function () {
@@ -2423,6 +2953,13 @@ document.getElementById("helpSearch").addEventListener("input", function (e) { h
 document.getElementById("chatSearch").addEventListener("input", function (e) { chatQuery = e.target.value; renderChat(); });
 document.getElementById("moneyPerson").addEventListener("change", function (e) { moneyPerson = e.target.value; renderMoney(); });
 document.getElementById("moneyMonth").addEventListener("change", function (e) { moneyMonth = e.target.value; renderMoney(); });
+document.getElementById("moneyExportBtn").addEventListener("click", downloadMoneyCsv);
+document.getElementById("settleCancelBtn").addEventListener("click", function () {
+  const form = document.getElementById("moneySettleForm");
+  if (form) form.hidden = true;
+  settleFrom = ""; settleTo = ""; settleBalance = 0;
+});
+document.getElementById("moneySplitType").addEventListener("change", updateMoneySplitUI);
 
 // --- Profile menu (header): avatar button opens it, any click elsewhere closes it ---
 document.getElementById("menuBtn").addEventListener("click", function (e) {

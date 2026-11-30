@@ -154,7 +154,7 @@
       <button type="button" data-tab="home" class="active">Home</button>
       <button type="button" data-tab="circle">Circle</button>
       <button type="button" data-tab="availability">Availability</button>
-      <button type="button" data-tab="help">Request Board <span id="helpBadge" class="badge"></span></button>
+      <button type="button" data-tab="help">Request Board <span id="helpBadge" class="badge" hidden></span></button>
       <button type="button" data-tab="chat">Chat</button>
       <button type="button" data-tab="stories">Stories</button>
       <button type="button" data-tab="checkins">Check-ins</button>
@@ -349,7 +349,7 @@
       <!-- 7. MONEY -->
       <section id="tab-money" class="tab">
         <h2>Money log</h2>
-        <p class="hint">A simple shared log and even split — no bank accounts, just what the circle records here.</p>
+        <p class="hint">No bank accounts, no card details — pay each other however you already do. Circall only keeps the record, so everyone can see who owes whom.</p>
         <div id="moneySummary"></div>
         <div class="filter-row">
           <label class="small">Person
@@ -360,11 +360,61 @@
           </label>
         </div>
         <div id="moneyLog"></div>
+        <form id="moneySettleForm" hidden>
+          <p id="settleText"><strong>Settle up</strong></p>
+          <label class="small">Paid back ($)
+            <input id="settleAmount" type="number" step="0.01" min="0" required>
+          </label>
+          <button type="submit" class="primary">Mark paid</button>
+          <button type="button" id="settleCancelBtn" class="secondary">Cancel</button>
+        </form>
+        <h3>Paid back</h3>
+        <div id="moneySettlements"></div>
+        <h3>Repeating expenses</h3>
+        <p class="hint">A repeating expense adds the record on its date — it never charges anyone, it only keeps the balance current.</p>
+        <div id="moneyRecurringList"></div>
+        <form id="moneyRecurringForm">
+          <input id="recWhat" type="text" placeholder="What? e.g. Rent share" required>
+          <input id="recAmount" type="number" step="0.01" min="0" placeholder="Amount ($)" required>
+          <input id="recWho" type="text" placeholder="Paid by?" required>
+          <select id="recCategory" aria-label="Category">
+            <option>Groceries</option><option>Transport</option><option>Home</option>
+            <option>Eating out</option><option>Streaming &amp; bills</option><option>Health</option>
+            <option>Gifts</option><option>Travel</option><option selected>Other</option>
+          </select>
+          <select id="recFreq" aria-label="How often">
+            <option value="weekly">Every week</option>
+            <option value="monthly" selected>Every month</option>
+          </select>
+          <label class="small">First on
+            <input id="recStart" type="date">
+          </label>
+          <button type="submit">Add repeating expense</button>
+        </form>
+        <p id="moneyRecurringNote" class="small"></p>
+        <h3>Summaries</h3>
+        <div id="moneySummaries"></div>
+        <p><button type="button" id="moneyExportBtn" class="secondary">Download as a spreadsheet (CSV)</button></p>
         <h3>Add an expense</h3>
         <form id="moneyForm">
           <input id="moneyWhat" type="text" placeholder="What? e.g. Groceries" required>
           <input id="moneyAmount" type="number" step="0.01" min="0" placeholder="Amount ($)" required>
           <input id="moneyWho" type="text" placeholder="Paid by?" required>
+          <select id="moneyCategory" aria-label="Category">
+            <option>Groceries</option><option>Transport</option><option>Home</option>
+            <option>Eating out</option><option>Streaming &amp; bills</option><option>Health</option>
+            <option>Gifts</option><option>Travel</option><option selected>Other</option>
+          </select>
+          <select id="moneySplitType" aria-label="How to split it">
+            <option value="even" selected>Split evenly</option>
+            <option value="shares">By shares</option>
+            <option value="percent">By percent</option>
+            <option value="exact">By exact amounts</option>
+          </select>
+          <p class="small">For — tick who this was for (a few people is fine, not everyone):</p>
+          <div id="moneyForList" class="toggles"></div>
+          <input id="moneySplitDetail" type="text" placeholder="Alex:2, Jordan:1" hidden>
+          <p id="moneySplitHint" class="small">Split evenly between everyone ticked above.</p>
           <button type="submit">Add</button>
         </form>
         <p id="moneyNote" class="small"></p>

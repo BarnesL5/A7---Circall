@@ -673,3 +673,24 @@ button.small-btn.liked {
   }
   .create-btn { padding: 8px 10px; font-size: 0.85rem; }
 }
+
+/* ---------- v2 Phase 3: Money, complete without banks ---------- */
+.balance-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  border-top: 1px solid #f0eadd;
+  padding: 8px 0;
+}
+.settled { color: var(--green); font-weight: 700; }
+.table-wrap { overflow-x: auto; }
+.money-table { width: 100%; border-collapse: collapse; font-size: 0.95rem; }
+.money-table th, .money-table td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #f0eadd; }
+.money-table th:last-child, .money-table td:last-child { text-align: right; }
+.money-table th:nth-child(2), .money-table td:nth-child(2),
+.money-table th:nth-child(3), .money-table td:nth-child(3) { text-align: right; }
+#moneyForList label { display: flex; gap: 5px; align-items: center; font-weight: 400; }
+#moneyForList input { accent-color: var(--brand); }
+#moneySplitDetail { width: 100%; }
