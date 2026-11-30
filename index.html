@@ -17,10 +17,14 @@
     </p>
   </header>
 
-  <!-- FIRST SCREEN: create your own circle from scratch.
-       Nothing is pre-filled — no sample family, no sample data.
-       This screen shows on first load, until you create a circle. -->
+  <!-- FIRST SCREEN: create or join a circle. Nothing is pre-filled. -->
   <main id="setupScreen" class="setup">
+    <div class="card setup-card" id="myCirclesCard" hidden>
+      <h2>Your circles</h2>
+      <p class="hint">Pick a circle to open, or make a new one below.</p>
+      <div id="myCirclesList"></div>
+    </div>
+
     <div class="card setup-card">
       <h2>Create your circle</h2>
       <p class="hint">
@@ -60,6 +64,8 @@
       <p class="small">
         Fill in the circle name, kind and your name above, then tap
         “Create a shared circle”. You will get an invite code to share.
+        Invite codes run out after 30 days, and the person who made the
+        circle can replace the code at any time.
       </p>
       <button id="createSharedBtn" type="button" class="primary">Create a shared circle</button>
       <p id="sharedMsg" class="small"></p>
@@ -79,8 +85,8 @@
         <strong>Only on this device</strong> means the circle lives in
         this browser only. Nobody else sees it.
         <strong>Shared</strong> means everyone who joins with the invite
-        code sees the same circle. If you are not signed in, your circle
-        stays on this device.
+        code sees the same circle. Only members of a circle can open it.
+        If you are not signed in, your circle stays on this device.
       </p>
     </div>
   </main>
@@ -88,10 +94,15 @@
   <!-- THE APP: hidden until a circle exists. -->
   <div id="appScreen" hidden>
     <div class="circle-bar">
-      <p><strong id="circleTitle"></strong> <span id="circleKind" class="small"></span> <span id="modeBadge" class="mode-badge mode-local">On this device only</span></p>
-      <p id="inviteCodeBox" class="small" hidden>Invite code: <strong id="inviteCodeText"></strong> <button id="copyInviteBtn" type="button" class="small-btn">Copy invite code</button></p>
+      <div class="circle-bar-top">
+        <p class="circle-title-row"><strong id="circleTitle"></strong> <span id="circleKind" class="small"></span> <span id="modeBadge" class="mode-badge mode-local">On this device only</span></p>
+        <label class="switcher-label" id="switcherWrap" hidden>Switch circle
+          <select id="circleSwitcher"></select>
+        </label>
+      </div>
+      <p id="inviteCodeBox" class="small" hidden>Invite code: <strong id="inviteCodeText"></strong> <button id="copyInviteBtn" type="button" class="small-btn">Copy invite code</button> <span id="inviteExpiry" class="small"></span></p>
       <p id="modeNote" class="small">Only on this device. Sign in with Google to share this circle.</p>
-      <p><strong>Signed in as:</strong> <span id="whoami"></span> <span id="authStatus" class="small">(Not signed in — sign in with Google to share your circle)</span></p>
+      <p class="signed-in-row"><img id="profilePhoto" class="avatar" alt="" hidden> <strong>Signed in as:</strong> <span id="whoami"></span> <span id="roleBadge" class="role-badge" hidden></span> <span id="authStatus" class="small">(Not signed in — sign in with Google to share your circle)</span></p>
       <button id="googleBtn" type="button" class="google-btn">
         Sign in with Google
       </button>
@@ -102,13 +113,17 @@
         Share this circle
       </button>
       <div class="actions">
+        <button id="leaveBtn" type="button" class="secondary" hidden>Leave this circle</button>
+        <button id="deleteSharedBtn" type="button" class="danger" hidden>Delete this circle</button>
         <button id="freshBtn" type="button" class="secondary">Delete circle &amp; start over</button>
       </div>
+      <p id="notice" class="notice" hidden></p>
     </div>
 
     <!-- Tabs: one button per view. app.js switches which section shows. -->
     <nav class="tabs" aria-label="Circall sections">
-      <button type="button" data-tab="circle" class="active">Circle</button>
+      <button type="button" data-tab="home" class="active">Home</button>
+      <button type="button" data-tab="circle">Circle</button>
       <button type="button" data-tab="availability">Availability</button>
       <button type="button" data-tab="help">Help Board <span id="helpBadge" class="badge"></span></button>
       <button type="button" data-tab="chat">Chat</button>
@@ -118,29 +133,70 @@
     </nav>
 
     <main>
+      <!-- 0. HOME / AT A GLANCE -->
+      <section id="tab-home" class="tab active">
+        <h2 id="homeTitle">Welcome back</h2>
+        <p class="hint" id="homeSubtitle">Here is your circle at a glance.</p>
+        <div id="homeSummary" class="summary-grid"></div>
+        <h3>Latest activity</h3>
+        <div id="homeActivity"></div>
+      </section>
+
       <!-- 1. CIRCLE / MEMBERS -->
-      <section id="tab-circle" class="tab active">
+      <section id="tab-circle" class="tab">
         <h2>Your circle</h2>
         <p class="hint">
           The creator invites people and sets a role. Each person chooses
           what to share in this circle — they can turn any toggle off.
+          Only members of this circle can see it.
         </p>
         <div id="members"></div>
 
-        <h3>Add a member</h3>
-        <p class="small" id="inviteHint">Add them here for now — they'll join this circle right away.</p>
-        <form id="inviteForm">
-          <input id="inviteName" type="text" placeholder="Name, e.g. Jordan" required>
-          <select id="inviteRole">
-            <option>Adult</option>
-            <option>Child</option>
-            <option>Leader</option>
-            <option>Supervisor</option>
-            <option>Host</option>
-            <option>Member</option>
-          </select>
-          <button type="submit">Add to circle</button>
+        <h3>Your name in this circle</h3>
+        <p class="small">This changes how your name shows in this circle. It does not change your Google account.</p>
+        <form id="profileForm">
+          <input id="profileName" type="text" placeholder="Your name" required>
+          <button type="submit">Save my name</button>
         </form>
+
+        <div id="addMemberWrap">
+          <h3>Add a member</h3>
+          <p class="small" id="inviteHint">Add them here for now — they'll join this circle right away.</p>
+          <form id="inviteForm">
+            <input id="inviteName" type="text" placeholder="Name, e.g. Jordan" required>
+            <select id="inviteRole">
+              <option value="adult">Adult</option>
+              <option value="viewer">Child</option>
+              <option value="leader">Leader</option>
+              <option value="supervisor">Supervisor</option>
+              <option value="host">Host</option>
+              <option value="member">Member</option>
+            </select>
+            <button type="submit">Add to circle</button>
+          </form>
+          <p class="small" id="memberNote"></p>
+        </div>
+
+        <div id="circleSettings" hidden>
+          <h3>Circle settings</h3>
+          <p class="small">Only the people who run this circle can change these.</p>
+          <div class="card">
+            <label class="setting-row"><input type="checkbox" id="settingStories"> Children and viewers can post Stories</label>
+            <label class="setting-row"><input type="checkbox" id="settingAvailability"> Children and viewers can set their own availability</label>
+          </div>
+          <h3>Invite code</h3>
+          <p class="small">The current code runs out after 30 days. Replacing it stops the old code from working.</p>
+          <button id="resetInviteBtn" type="button" class="secondary">Replace invite code</button>
+          <p id="resetInviteMsg" class="small"></p>
+          <div id="transferWrap" hidden>
+            <h3>Pass on running this circle</h3>
+            <p class="small">Choose another Adult or Leader to take over as the person in charge, then you become an Adult.</p>
+            <form id="transferForm">
+              <select id="transferSelect"></select>
+              <button type="submit">Pass it on</button>
+            </form>
+          </div>
+        </div>
       </section>
 
       <!-- 2. AVAILABILITY -->
@@ -155,6 +211,7 @@
           <input id="availNote" type="text" placeholder="Note, e.g. Free for pickup">
           <button type="submit">Add</button>
         </form>
+        <p id="availPermNote" class="small"></p>
       </section>
 
       <!-- 3. HELP BOARD -->
@@ -169,6 +226,7 @@
           <input id="helpParts" type="text" placeholder="Parts, separated by commas: buy, collect, deliver" required>
           <button type="submit">Post need</button>
         </form>
+        <p id="helpNote" class="small"></p>
       </section>
 
       <!-- 4. CHAT -->
@@ -180,6 +238,7 @@
           <input id="chatInput" type="text" placeholder="Message the circle…" required>
           <button type="submit">Send</button>
         </form>
+        <p id="chatNote" class="small"></p>
       </section>
 
       <!-- 5. CHECK-INS + STORIES -->
@@ -199,6 +258,7 @@
           <input id="storyInput" type="text" placeholder="Share a quick update…" required>
           <button type="submit">Post Story</button>
         </form>
+        <p id="storyNote" class="small"></p>
       </section>
 
       <!-- 6. MONEY -->
@@ -214,6 +274,7 @@
           <input id="moneyWho" type="text" placeholder="Paid by?" required>
           <button type="submit">Add</button>
         </form>
+        <p id="moneyNote" class="small"></p>
       </section>
 
       <!-- 7. GOALS -->
@@ -227,6 +288,7 @@
           <input id="goalTarget" type="number" min="1" placeholder="Target (number)" required>
           <button type="submit">Add goal</button>
         </form>
+        <p id="goalNote" class="small"></p>
       </section>
     </main>
   </div>

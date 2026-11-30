@@ -17,23 +17,33 @@ working toward.
 > check were done. Do a proper trademark/domain check before any
 > app-store listing, domain purchase, or branding spend.
 
-## What’s in v1
+## What’s in v2 Phase 1 — Trustworthy foundations
 
-- **Circle** — create your circle (name + Family or Group), add members
-  with roles. Families use Adult / Child; groups use Leader / Supervisor /
-  Host / Member. Each person chooses what to share: location, schedule,
-  money — any toggle can be turned off.
-- **Availability** — a shared view of who is free when.
-- **Help Board** — post a need, split it into claimable parts
-  (for example a grocery run: buy, collect, deliver, unload, put away).
-  Anyone can claim a part, release it, or mark it done.
-- **Chat** — a chat for this circle only.
-- **Check-ins + Stories** — location as “I’m at…” check-ins, not 24/7
-  tracking. Stories are casual **text** updates for now; photo/video
-  upload is not in this version.
-- **Money** — a simple shared log and even split. No bank connections.
-- **Goals** — shared goals with progress (for example, save $200 for
-  a family outing).
+- **Roles that mean something** — Admin (Creator / Host), Adult / Leader,
+  Member, and Child / Viewer. Only Admins and Adults/Leaders can invite,
+  remove members, change roles, edit circle settings, or remove chat
+  messages and Stories. Members can post help, claim parts, chat, post
+  Stories and add money. Child / Viewer is view-only, except for two
+  circle settings (“Can post Stories”, “Can set availability”) that the
+  people running the circle can switch on.
+- **Members-only privacy** — only members of a circle can open it. Invite
+  codes run out after 30 days and can be replaced by an Admin; the old
+  code stops working.
+- **Multiple circles** — a signed-in user can create or join more than
+  one circle and switch between them at the top of the app. Each circle
+  keeps its own members, help board, chat, Stories, money and goals.
+- **Real profiles** — display name and photo from Google where available;
+  you can edit your name for a circle without changing your Google account.
+- **Remove, leave, pass it on** — Admins/Adults can remove a member
+  (past messages, claims and money stay with their name); anyone can
+  leave; an Admin who wants to leave must first pass the circle to
+  another Adult/Leader, so a circle is never left without someone
+  running it. Only an Admin can delete a shared circle.
+- **Home tab** — an at-a-glance view: open help parts, money spent,
+  members, goals, and the latest activity.
+- The v1 tabs are still there: Availability, Help Board, Chat,
+  Check-ins + Stories (text updates for now), Money (simple shared log
+  and even split, no bank connections), Goals.
 
 There is **no sample family** in this version. The app starts empty:
 you create your own circle first, then add your own members and content.
@@ -117,7 +127,8 @@ live (the app listens with `onSnapshot`).
 2. Go to **Build → Firestore Database**.
 3. Click **Create database**.
 4. When it asks, choose **Start in test mode** for now (the rules
-   in `firestore.rules` below tighten this to signed-in users only).
+   in `firestore.rules` below tighten this to members of each circle
+   only).
 5. Pick a region close to you (for example `nam5 (United States)`),
    then click **Enable**. The database is free to start.
 
@@ -128,11 +139,14 @@ live (the app listens with `onSnapshot`).
   folder, and click **Publish**.
 - Or with the Firebase CLI: `firebase deploy --only firestore:rules`.
 
-The rules in `firestore.rules` allow read/write only for signed-in
-users (`request.auth != null`). That is a starter rule — it is **not**
-production-secure, because it does not check that you are a member
-of that circle. Before real family use, tighten it to members-only
-(see the comments in `firestore.rules`).
+The rules in `firestore.rules` are members-only: only members of a
+circle (listed in `memberUids` on the circle document) can read or
+write it, only the people running the circle (`adminUids`) can delete
+it, and a non-member can only add their own account by joining with a
+live invite code. Read the trade-off note at the top of
+`firestore.rules` before calling this production-secure — joining needs
+a live code, and the fine-grained role limits (for example, a viewer
+adding a money entry) are enforced in the app code, not in the rules.
 
 **How sharing works, in plain terms:**
 
@@ -162,8 +176,8 @@ app.js          — all the logic: create/join/share circles, members,
                   help board, chat, check-ins, Stories, money, goals;
                   shared circles in Firestore, local-only circles in
                   localStorage under the key "circall-webapp-v1"
-firestore.rules — Firestore security rules (signed-in users only;
-                  see the comments in the file before real family use)
+firestore.rules — Firestore security rules (members-only; see the
+                  comments in the file before real family use)
 README.md       — this file
 HOSTING.md      — hosting comparison + GitHub Pages steps
 ```
@@ -194,17 +208,38 @@ The technical summary, for the person setting it up:
   attached to is stored separately under `circall-webapp-shared-v1`.
   A shared circle is also saved locally, so the app still opens with
   the last seen data if the shared copy can't be reached.
-- **Rules:** `firestore.rules` allows read/write only for signed-in
-  users (`request.auth != null`). That is a starter rule — it is
-  **not** production-secure, because it does not check membership of
-  that circle. Tighten it to members-only before real family use
-  (see the comments in `firestore.rules`).
+- **Rules:** `firestore.rules` is members-only (see above): reads and
+  writes need membership (`memberUids`), delete needs Admin
+  (`adminUids`), and the only write a non-member can make is adding
+  their own account with a live invite code. The rules also store
+  invite lookups in a `circleInvites` collection (code → circle id,
+  name, expiry, admins) so joining never needs a broad list of circles.
+  Republish the rules after any change to `firestore.rules` — the
+  Console Rules tab, or `firebase deploy --only firestore:rules`.
+- **v1 → v2 migration:** on first load, a v1 circle is migrated in
+  place — the creator becomes Admin, signed-in members keep access,
+  typed names with no Google account become “not yet joined” entries
+  an Admin can invite or remove, and existing help, chat, Stories,
+  money and goals are kept. Migration writes back only when someone
+  who runs the circle loads the circle; otherwise the migrated shape
+  is kept in memory and the stored document is left alone.
+- **Multiple circles:** the circles this browser knows are stored
+  locally under `circall-webapp-circles-v1` (a list of document ids,
+  names and kinds) for the switcher; the circle currently open is
+  under `circall-webapp-shared-v1`.
 
 ## What’s NOT done yet
 
-- Members-only Firestore rules — the rules now allow any signed-in
-  user, not just members of that circle (see `firestore.rules`).
-- Real invites (email / link) — you share the 6-character invite
-  code yourself; adding a member without the code is local-only.
-- Photo/video Stories — text updates only in this version.
+- Real invites by link or email (Phase 2) — you share the 6-character
+  invite code yourself; codes now run out after 30 days and can be
+  replaced, but there is no link invite or approval flow yet.
+- Notifications (Phase 2) — nobody is told when help is posted, a part
+  is claimed, or a chat message arrives.
+- Calendar-style availability and photo Stories (Phase 2) — availability
+  is still typed text, Stories are text updates only.
+- Money balances and settle-up (Phase 3) — the money tab is still a
+  simple log with an even split; no bank connections, by design.
 - No mobile app — this is a webapp on purpose, before any app work.
+- Live two-person test of Phase 1 — still needs two real signed-in
+  people to create, join, switch circles, and try a refused action
+  (for example, a Child/Viewer trying to invite or add money).

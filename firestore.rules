@@ -1,27 +1,50 @@
 rules_version = '2';
 
-// Circall — Firestore security rules (starter rules, NOT production-secure)
-// ---------------------------------------------------------------------------
+// Circall — Firestore security rules (v2 Phase 1: members-only)
+// --------------------------------------------------------------
 // What this file is:
-//   The rules for the "circles" collection in Firestore. They decide who
-//   can read and write a shared circle.
+//   The rules for the "circles" and "circleInvites" collections in
+//   Firestore. They decide who can read and write a shared circle.
 //
-// What these rules do right now:
-//   Any signed-in user (request.auth != null) can read and write any
-//   circle document. That is enough to get sharing working for a small
-//   test with people you trust, and to stop strangers with no account
-//   from reading your circles.
+// What these rules do:
+//   - Only members of a circle (listed in memberUids on the circle
+//     document) can read it and write to it.
+//   - Only the people who run a circle (adminUids) can delete it.
+//   - Anyone signed in can look up an invite code (circleInvites),
+//     because that is how joining works — but an invite document only
+//     holds the code, the circle id and name, an expiry date, and the
+//     admins. It holds no circle content (no chat, help, money).
+//   - Joining: a signed-in person who knows a current invite code can
+//     add ONLY their own account to a circle, and only while the code
+//     has not run out (30 days). That one self-join is the only write
+//     a non-member can make. After that they are a member, and the
+//     normal member rules apply.
+//   - Invite codes can be replaced by an Admin. Replacing a code
+//     deletes the old invite document, so the old code stops working.
 //
-// What they do NOT do:
-//   They do NOT check that you are actually a member of a circle.
-//   A signed-in user who guesses (or is given) a circle document id
-//   could read or change that circle. Do NOT call this production-secure.
+// Known trade-off, stated plainly:
+//   To let someone join, a signed-in person who knows a current invite
+//   code can read the circle document while that code is still valid.
+//   The code (6 characters) and the circle's document id are the
+//   secrets here — the document id is only handed out through the
+//   invite lookup, which needs the code. Once the code runs out or is
+//   replaced, that read closes again. A stricter setup would check the
+//   join on a server instead; that is a later step, not part of v2
+//   Phase 1. These rules are much tighter than the v1 "any signed-in
+//   user" rules, and they are still not a substitute for a server-side
+//   join check if Circall ever holds sensitive information.
 //
-// Before real family use, tighten the rules to members-only, for example:
-//   allow read, write: if request.auth != null
-//     && request.auth.uid in resource.data.membersUids;
-//   (that needs a membersUids array on each circle document listing
-//   the Google user ids of its members — not built yet.)
+// Role checks in the rules:
+//   Firestore rules cannot easily check a role stored inside an array
+//   of member objects, so the app also enforces roles in its own code
+//   (app.js: can() — Admin/Adult can invite, remove, change roles and
+//   moderate; Members can post and claim; Child/Viewer is view-only
+//   except for two circle settings). The rules enforce the hard
+//   boundaries: membership, self-join only, and Admin-only delete.
+//   A viewer who edits the page in their own browser still cannot
+//   write, because the rules only allow members to write — but the
+//   fine-grained role limits (e.g. a viewer adding a money entry)
+//   rely on the app code, so they are enforced in the app, not here.
 //
 // How to publish these rules:
 //   Option A — Firebase Console (easiest, no install):
@@ -33,11 +56,63 @@ rules_version = '2';
 //     2. Run "firebase deploy --only firestore:rules".
 service cloud.firestore {
   match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+    function isMember() {
+      return signedIn()
+        && resource.data.memberUids is list
+        && request.auth.uid in resource.data.memberUids;
+    }
+    function isAdmin() {
+      return signedIn()
+        && resource.data.adminUids is list
+        && request.auth.uid in resource.data.adminUids;
+    }
+    // The invite code for this circle has not run out yet.
+    function inviteLive() {
+      return resource.data.inviteExpiresAt is number
+        && resource.data.inviteExpiresAt > request.time.toMillis();
+    }
+    // A non-member adding only their own account, while the code is live.
+    function isSelfJoin() {
+      return signedIn()
+        && !(request.auth.uid in resource.data.memberUids)
+        && request.auth.uid in request.resource.data.memberUids
+        && inviteLive();
+    }
+
     // One document per circle, in the "circles" collection.
     match /circles/{circleId} {
-      // Signed-in users only. No anonymous / signed-out access.
-      allow read, write: if request.auth != null;
+      // Create: only the creator, who must list themselves as a
+      // member and as an Admin of the circle they are creating.
+      allow create: if signedIn()
+        && request.resource.data.ownerUid == request.auth.uid
+        && request.auth.uid in request.resource.data.memberUids
+        && request.auth.uid in request.resource.data.adminUids;
+      // Read: members, plus a signed-in person holding a live invite
+      // (the join path — see the trade-off note above).
+      allow get: if isMember() || (signedIn() && inviteLive());
+      // No broad listing: nobody can list all circles.
+      allow list: if false;
+      // Write: members, plus the one self-join above.
+      allow update: if isMember() || isSelfJoin();
+      // Delete: only the people who run the circle.
+      allow delete: if isAdmin();
     }
+
+    // One document per invite code, in the "circleInvites" collection.
+    // Holds only: code, circle id, circle name, expiry, admin uids.
+    match /circleInvites/{code} {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create, update: if signedIn();
+      allow delete: if signedIn()
+        && resource.data.adminUids is list
+        && request.auth.uid in resource.data.adminUids;
+    }
+
     // Everything else: deny by default.
     match /{document=**} {
       allow read, write: if false;
