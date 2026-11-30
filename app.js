@@ -2173,7 +2173,6 @@ function videoExt(name) {
 }
 
 document.getElementById("composerCancelBtn").addEventListener("click", closeComposer);
-document.getElementById("composerCloseBtn").addEventListener("click", closeComposer);
 document.getElementById("composerOverlay").addEventListener("click", function (e) {
   if (e.target === e.currentTarget) closeComposer();
 });

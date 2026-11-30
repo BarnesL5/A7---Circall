@@ -630,23 +630,6 @@ button.small-btn.liked {
   max-width: 520px;
   margin: 0;
 }
-.composer-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.composer-head h3 { margin: 0; }
-.composer-close {
-  border: none;
-  background: transparent;
-  font-size: 1.6rem;
-  line-height: 1;
-  color: var(--muted);
-  cursor: pointer;
-  padding: 4px 8px;
-  border-radius: 8px;
-}
-.composer-close:hover { background: var(--brand-soft); color: var(--ink); }
 .composer-card textarea {
   width: 100%;
   font: inherit;
