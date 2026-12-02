@@ -549,6 +549,73 @@ The technical summary, for the person setting it up:
   — the old single-segment photo rule did not match the `stories/`
   subfolder, so republish `storage.rules` in the Console after this
   change. No Firestore rule change was needed for the tab cleanup.
+- **Membership lost-update fix (December live test):** the 5th
+  member of a circle could see everything but could not post
+  anything, and their “joined the circle” post never appeared.
+  Corrected diagnosis: the member entry survived, but a stale
+  whole-document save from another phone overwrote `members` with
+  a copy from before the join and stripped the account link (`uid`)
+  out of the entry. Without a `uid`, the entry is pending again,
+  `myMember()` cannot match the signed-in account, and `can()`
+  refuses everything — while the live-invite rule still lets the
+  person read the circle. The fix, in `app.js`:
+  - Every membership change (join, approve/decline, remove, leave,
+    role change, transfer, sharing toggle, DM toggles, profile-name
+    and photo sync) goes through `runMembershipChange()`, a
+    Firestore transaction that reads the server’s copy, applies the
+    change to THAT copy, and writes back only the membership
+    fields. Two simultaneous joins both stick; a stale client can
+    never wipe or unlink a member.
+  - Routine saves (`saveSharedNow()` → `toFirestoreDocUpdate()`)
+    never write `members`, `memberUids`, `adminUids`,
+    `joinRequests`, owner/invite fields, or `activity` — only
+    content. Creating/sharing a brand-new circle still uses the
+    full `toFirestoreDoc()`.
+  - Joining (or being approved) LINKS a pending typed-name entry
+    with the same name instead of making a second entry
+    (`pendingEntryForName()` — exactly one match, or it joins
+    fresh). New member ids come from the member list the
+    transaction just read (`nextMemberId()`), not the shared
+    `nextId` counter, so two simultaneous joins never share an id.
+  - Repair for circles already broken:
+    `tryLinkMyPendingEntry()` runs when the circle is opened and
+    on every snapshot while the signed-in person has no member
+    entry — where exactly one pending entry matches their name, it
+    links the entry to their account atomically, with no Host
+    action. Ambiguous (two entries, same name) or no match: it
+    does nothing, and the Host removing the broken entry plus a
+    fresh rejoin works cleanly. `openCircle()` also lets a
+    name-matched pending entry in, so the repair can run. Limit:
+    like joining itself, the link is a self-join under the rules,
+    so it needs a live invite code — if the code has run out, the
+    Host must share a fresh code first.
+  - The “joined” post is written in the SAME transaction as the
+    join (`activityWith()`), as are the approve/decline/remove/
+    pass-on notes — logging one afterwards and saving it 400 ms
+    later used to lose it, because the snapshot echo of the
+    membership change arrived first and replaced local state
+    wholesale. Other activity entries are appended immediately
+    with `FieldValue.arrayUnion` in `logActivity()` instead of
+    riding the debounced save, for the same reason. The server
+    activity list is trimmed to 60 whenever a membership
+    transaction runs; the app keeps the latest 100 locally.
+  - More generally, the snapshot handler flushes any pending
+    debounced save BEFORE applying an incoming snapshot, so a
+    local edit made just before a remote update lands is written
+    out first instead of being discarded with the old state.
+  - No `firestore.rules` logic change was needed: a self-join
+    (join, approve-link, repair) already fits `isSelfJoin()`, and
+    member membership writes fit the member rule. No rule
+    republish is needed for this fix. Still whole-document /
+    last-writer-wins for CONTENT (chat, Stories, money, etc.) —
+    only membership and activity are atomic; two people editing
+    the same content at the same moment can still overwrite each
+    other, as before. Verified with a DOM-stub race test
+    (`/tmp/test-membership-race.js`, 40 checks: stale save after a
+    5th join, simultaneous joins with a forced retry, ask-to-join
+    approve, pending-entry linking, uid-strip prevention, repair
+    on re-attach and via `openCircle`, ambiguous repair linking
+    nothing, exactly-one “joined” post).
 - **v1 → v2 migration:** on first load, a v1 circle is migrated in
   place — the creator becomes Admin, signed-in members keep access,
   typed names with no Google account become “not yet joined” entries

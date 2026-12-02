@@ -176,7 +176,7 @@ function initAuth() {
       if (currentUser) {
         if (!resumePendingAction()) {
           if (!sharedMode) tryReattachShared();
-          else syncMyRole();
+          else { syncMyRole(); tryLinkMyPendingEntry(); }
         }
       }
     });
@@ -744,7 +744,14 @@ function scheduleSharedSave() {
 function saveSharedNow() {
   if (!sharedMode || !db || !circleDocId || applyingRemote) return;
   try {
-    db.collection("circles").doc(circleDocId).set(toFirestoreDoc(state), { merge: true });
+    // Routine saves write content only — never membership. The member
+    // list, memberUids, adminUids, join requests, owner and invite
+    // code are written only by the atomic membership flows (see
+    // runMembershipChange), so a client holding a stale copy can never
+    // wipe a member who joined after it loaded (that was a real bug:
+    // a 5th member joined, then an older client saved, and the joiner
+    // vanished from the circle for everyone).
+    db.collection("circles").doc(circleDocId).set(toFirestoreDocUpdate(state), { merge: true });
   } catch (e) { /* Firestore write failed — local copy is already saved */ }
 }
 
@@ -782,6 +789,28 @@ function toFirestoreDoc(s) {
   };
 }
 
+// The routine-save shape: everything toFirestoreDoc writes EXCEPT
+// membership and ownership. Used by saveSharedNow only. Creating a
+// circle (createSharedCircle / shareLocalCircle) writes a brand-new
+// document, so those still use the full toFirestoreDoc.
+function toFirestoreDocUpdate(s) {
+  const doc = toFirestoreDoc(s);
+  delete doc.members;
+  delete doc.memberUids;
+  delete doc.adminUids;
+  delete doc.joinRequests;
+  delete doc.ownerUid;
+  delete doc.ownerName;
+  delete doc.inviteCode;
+  delete doc.inviteExpiresAt;
+  // Activity too: it is append-only now (see logActivity /
+  // activityWith). A stale client's routine save used to overwrite
+  // the whole list with its ancient copy, wiping newer entries —
+  // including a "joined" post written atomically with an approval.
+  delete doc.activity;
+  return doc;
+}
+
 // Convert a Firestore document back to in-app state (with migration).
 function fromFirestoreDoc(docId, data) {
   const s = emptyState();
@@ -799,7 +828,11 @@ function fromFirestoreDoc(docId, data) {
   s.adminUids = Array.isArray(data.adminUids) ? data.adminUids : [];
   s.settings = data.settings || defaultSettings();
   s.joinRequests = Array.isArray(data.joinRequests) ? data.joinRequests : [];
-  s.activity = Array.isArray(data.activity) ? data.activity : [];
+  // Activity is append-only on the server now (see logActivity), so
+  // an old circle's list can be long — keep only the latest 100
+  // locally. The server list is trimmed to 60 whenever a membership
+  // transaction runs (see activityWith).
+  s.activity = Array.isArray(data.activity) ? data.activity.slice(-100) : [];
   s.availPatterns = data.availPatterns || {};
   s.availExceptions = Array.isArray(data.availExceptions) ? data.availExceptions : [];
   s.availability = Array.isArray(data.availability) ? data.availability : [];
@@ -845,6 +878,14 @@ function attachSharedCircle(docId) {
   sharedMode = true;
   circleUnsubscribe = db.collection("circles").doc(docId).onSnapshot(function (doc) {
     if (!doc.exists) return;
+    // A remote update arrived while a local edit was still waiting
+    // out the 400 ms save delay: write the local edit out FIRST, or
+    // the snapshot below would replace our state and the edit would
+    // be lost entirely (this silently dropped a Host settings change
+    // in testing). The write is a routine save, so it cannot touch
+    // membership — see toFirestoreDocUpdate. The flushed write comes
+    // back through this same listener afterwards.
+    if (saveTimer) { clearTimeout(saveTimer); saveTimer = null; saveSharedNow(); }
     applyingRemote = true;
     try {
       const incoming = fromFirestoreDoc(doc.id, doc.data());
@@ -855,6 +896,10 @@ function attachSharedCircle(docId) {
       // write the migrated shape back once.
       if (can("manage") && state._migrated) saveSharedNow();
       showScreen();
+      // Repair hook: if we are signed in but have no member entry
+      // (account link stripped — see tryLinkMyPendingEntry), link
+      // the pending entry with our name back to our account.
+      tryLinkMyPendingEntry();
     } finally {
       applyingRemote = false;
     }
@@ -1075,15 +1120,30 @@ function money(n) { return "$" + Number(n).toFixed(2); }
 // One short entry per thing that happens in the circle. Kept in the
 // circle document (newest 60), so everyone sees the same feed.
 function logActivity(kind, text) {  if (!state.activity) state.activity = [];
-  state.activity.push({
+  const entry = {
     id: "a" + Date.now().toString(36) + Math.floor(Math.random() * 1000),
     kind: kind,
     text: text,
     by: myDisplayName(),
     byUid: currentUser ? currentUser.uid : null,
     at: Date.now()
-  });
+  };
+  state.activity.push(entry);
   if (state.activity.length > 60) state.activity = state.activity.slice(-60);
+  // Persisted immediately as an atomic append — not through the
+  // debounced whole-document save, which no longer writes activity
+  // at all (see toFirestoreDocUpdate). A stale client's routine save
+  // used to overwrite the whole activity list with its ancient copy
+  // and wipe newer entries. arrayUnion appends just this entry, so a
+  // stale client can never remove one. Offline, Firestore queues the
+  // update and it lands when the connection is back.
+  if (sharedMode && db && circleDocId && typeof firebase !== "undefined" && firebase.firestore && firebase.firestore.FieldValue) {
+    try {
+      db.collection("circles").doc(circleDocId).update({
+        activity: firebase.firestore.FieldValue.arrayUnion(entry)
+      }).catch(function (e) { console.error("Could not save the activity entry:", e); });
+    } catch (e) { /* local list already has it; it will sync on the next membership write */ }
+  }
 }
 
 // --- Setup screen vs app screen ---
@@ -1201,18 +1261,282 @@ function renderMyCircles() { renderSwitcher(); }
 function syncMyRole() {
   // After sign-in, mark our member entry with our Google photo/name.
   const m = myMember();
-  if (m && currentUser) {
-    let changed = false;
-    if (!m.uid) { m.uid = currentUser.uid; m.pending = false; changed = true; }
-    if (currentUser.photoURL && m.photoURL !== currentUser.photoURL) { m.photoURL = currentUser.photoURL; changed = true; }
-    if (changed) { rebuildMemberLists(); save(state); renderAll(); }
+  if (!m || !currentUser) return;
+  if (sharedMode) {
+    // Shared circle: the photo lives on the member record, so it goes
+    // through the membership transaction — routine saves no longer
+    // write members. (A uid-less typed-name entry cannot be found by
+    // myMember() — that case is repaired by tryLinkMyPendingEntry
+    // below, not here.)
+    if (currentUser.photoURL && m.photoURL !== currentUser.photoURL) {
+      runMembershipChange(function (ctx) {
+        const target = ctx.members.find(function (x) { return x.uid === currentUser.uid; });
+        if (!target || target.photoURL === currentUser.photoURL) return { write: null, outcome: "noop" };
+        target.photoURL = currentUser.photoURL;
+        return { write: membershipWrite(ctx.members, undefined, undefined), outcome: "photo" };
+      }).then(function (res) { if (res && res.changed) { applyMembershipResult(res); renderAll(); } })
+        .catch(function (e) { console.error("Could not sync the profile photo:", e); });
+    }
+    return;
   }
+  let changed = false;
+  if (!m.uid) { m.uid = currentUser.uid; m.pending = false; changed = true; }
+  if (currentUser.photoURL && m.photoURL !== currentUser.photoURL) { m.photoURL = currentUser.photoURL; changed = true; }
+  if (changed) { rebuildMemberLists(); save(state); renderAll(); }
+}
+
+// Repair for the broken state from the December live test, in its
+// corrected form: the member entry survived, but a stale whole-doc
+// save from another phone overwrote members with a copy from before
+// the person joined, stripping the account link (uid) back out of
+// the entry. Without a uid, migrateState() marks the entry pending
+// again, myMember() cannot match the signed-in account in shared
+// mode, myRole() is null, and can() refuses everything — chat,
+// Story, reply, react — even though the person can still read the
+// circle through the live-invite rule. Routine saves can no longer
+// strip a uid (they never write members now — see
+// toFirestoreDocUpdate), and membership transactions read the
+// server's copy first, so this cannot happen again. For circles
+// already broken, this links the entry back: when a signed-in
+// person has no member entry but exactly one pending, account-less
+// entry matches their name (their Google name, or the name they
+// joined with), the entry gains their account, atomically. It runs
+// whenever the circle is opened and whenever a snapshot arrives
+// while they are unlinked, so the fix happens on their next visit
+// with no Host action. Ambiguous (two entries with the same name)
+// or no match: it does nothing — the Host can remove the broken
+// entry and the person rejoins with a fresh invite code, which
+// works cleanly. One limit: like joining itself, the link is a
+// self-join under the sharing rules, so it needs a live invite code
+// — if the code has run out, the Host must share a fresh code first.
+function tryLinkMyPendingEntry() {
+  if (!sharedMode || !db || !circleDocId || !currentUser) return;
+  if (myMember()) return; // already linked — nothing to repair
+  const names = [];
+  if (currentUser.displayName) names.push(currentUser.displayName);
+  if (state.you) names.push(state.you);
+  let target = null;
+  for (let i = 0; i < names.length; i++) {
+    target = pendingEntryForName(state.members, names[i]);
+    if (target) break;
+  }
+  if (!target) return;
+  runMembershipChange(function (ctx) {
+    if (ctx.members.some(function (m) { return m.uid === currentUser.uid; })) {
+      return { write: null, outcome: "already" };
+    }
+    let entry = null;
+    for (let i = 0; i < names.length; i++) {
+      entry = pendingEntryForName(ctx.members, names[i]);
+      if (entry) break;
+    }
+    if (!entry) return { write: null, outcome: "gone" };
+    entry.uid = currentUser.uid;
+    entry.pending = false;
+    if (currentUser.photoURL) entry.photoURL = currentUser.photoURL;
+    return { write: membershipWrite(ctx.members, undefined, undefined), outcome: "linked" };
+  }).then(function (res) {
+    if (res && res.changed) {
+      applyMembershipResult(res);
+      showScreen();
+      showNotice("You're linked back into this circle — you can post again.");
+    }
+  }).catch(function (e) { console.error("Could not link the pending entry:", e); });
 }
 
 // Keep memberUids / adminUids in step with the member list.
 function rebuildMemberLists() {
   state.memberUids = state.members.filter(function (m) { return m.uid && !m.pending; }).map(function (m) { return m.uid; });
   state.adminUids = state.members.filter(function (m) { return m.uid && !m.pending && m.role === "admin"; }).map(function (m) { return m.uid; });
+}
+
+// --- Membership writes: always atomic (Firestore transaction) ---
+// Why this exists: membership used to be written by whole-document
+// read-modify-write — joinSharedCircle read the circle, appended a
+// member in memory and wrote the whole list back, and every ordinary
+// save wrote the entire document from local state. If any client held
+// a copy loaded before a join and saved afterwards (or two people
+// joined at nearly the same time), the later whole-document write
+// silently undid the join. The December live test first looked like
+// the whole 5th member had been wiped — and the fix below covers
+// that — but the corrected picture was subtler: the member ENTRY
+// survived, and what got wiped was the account link (uid) inside it.
+// The Host had typed the person's name in earlier (a pending "not
+// yet joined" entry with no uid); the person joined and the entry
+// gained a uid; then a stale save from another phone that still had
+// the no-uid version overwrote members and stripped the uid back
+// out. Without a uid, migrateState() marks the entry pending again,
+// myMember() cannot match the signed-in account in shared mode, and
+// can() refuses everything — chat, Story, reply, react — even though
+// the person can still read the circle through the live-invite rule.
+// The same stale save also explains the missing "joined" post: see
+// activityWith below.
+//
+// The fix has two halves, and both are needed:
+//  (a) Every change to members / memberUids / adminUids / joinRequests
+//      (join, approve, decline, remove, leave, role change, transfer,
+//      sharing toggle, profile-photo sync) goes through
+//      runMembershipChange, which runs a Firestore transaction: it
+//      reads the server's current copy inside the transaction, applies
+//      the change to THAT copy, and writes back only the membership
+//      fields. Firestore retries the transaction if the document
+//      changed underneath it, so two near-simultaneous joins both
+//      stick, and a join can never be wiped by a stale client.
+//  (b) Routine saves (saveSharedNow) no longer write membership at
+//      all — see toFirestoreDocUpdate. Ordinary actions (chat, claims,
+//      Stories, money, activity) therefore cannot touch membership,
+//      however stale the client's copy is.
+//
+// A mutator receives { members, joinRequests, nextId, data } — copies
+// taken from the server's copy inside the transaction (or from local
+// state in a local-only circle) — and returns { write, outcome }:
+//   write: the exact fields to update, or null to change nothing.
+//     Build it with membershipWrite (recomputes memberUids/adminUids
+//     from the member list). One exception: the join-request branch
+//     writes ONLY { joinRequests }, because the sharing rules only
+//     allow a non-member to change that one list — adding any other
+//     field (even updatedAt) would make the rules refuse it.
+//   outcome: anything the caller needs to know (e.g. "joined",
+//     "already", "asked", "gone"). The mutator must be pure — no UI,
+//     no saving — because a transaction may run it more than once.
+// runMembershipChange resolves with { outcome, members, joinRequests,
+// nextId, ownerUid, ownerName, changed }. Callers apply the result
+// with applyMembershipResult, then do their own notices / rendering.
+function membershipLists(members) {
+  return {
+    memberUids: members.filter(function (m) { return m.uid && !m.pending; }).map(function (m) { return m.uid; }),
+    adminUids: members.filter(function (m) { return m.uid && !m.pending && m.role === "admin"; }).map(function (m) { return m.uid; })
+  };
+}
+// A new member's id must not depend on the shared nextId counter —
+// two joins at the same moment could take the same number. Take it
+// from the member list the transaction just read instead: one more
+// than the highest id already there (and at least nextId). Member ids
+// stay numbers, as the rest of the app expects.
+function nextMemberId(members, nextId) {
+  let max = (nextId || 1) - 1;
+  members.forEach(function (m) { if (typeof m.id === "number" && m.id > max) max = m.id; });
+  return max + 1;
+}
+function membershipWrite(members, joinRequests, nextId, extra) {
+  const lists = membershipLists(members);
+  const write = { members: members, memberUids: lists.memberUids, adminUids: lists.adminUids };
+  if (joinRequests !== undefined) write.joinRequests = joinRequests;
+  if (nextId !== undefined) write.nextId = nextId;
+  if (extra) Object.keys(extra).forEach(function (k) { write[k] = extra[k]; });
+  return write;
+}
+// Names match when they are the same once trimmed and lower-cased —
+// the Host typed the name once, the person typed it again when
+// joining, and the two can differ in case or spacing.
+function sameName(a, b) {
+  return !!a && !!b && String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+}
+// The one pending, account-less member entry with this name, or null
+// when there is none — or more than one (ambiguous: never guess which
+// entry is this person).
+function pendingEntryForName(members, name) {
+  const matches = (members || []).filter(function (m) {
+    return !m.uid && (sameName(m.name, name) || sameName(m.displayName, name));
+  });
+  return matches.length === 1 ? matches[0] : null;
+}
+// An activity entry written in the SAME transaction as the membership
+// change that caused it (join, approve, remove, pass on). It must not
+// go through the debounced save afterwards: the snapshot echo of the
+// membership change arrives first and replaces local state wholesale,
+// which used to discard the not-yet-written "joined" post entirely —
+// the December test's missing "joined the circle" entry. In a local
+// circle (no server copy) it builds on the local activity list.
+function activityWith(ctx, kind, text, by, byUid) {
+  const existing = (ctx.data && Array.isArray(ctx.data.activity)) ? ctx.data.activity : (state.activity || []);
+  const list = existing.slice(-59);
+  list.push({
+    id: "a" + Date.now().toString(36) + Math.floor(Math.random() * 1000),
+    kind: kind,
+    text: text,
+    by: by,
+    byUid: byUid || null,
+    at: Date.now()
+  });
+  return list;
+}
+function applyMembershipResult(result) {
+  if (!result) return;
+  if (result.members) state.members = result.members;
+  if (result.joinRequests) state.joinRequests = result.joinRequests;
+  if (result.nextId !== undefined) state.nextId = result.nextId;
+  if (result.activity) state.activity = result.activity;
+  if (result.ownerUid !== undefined && state.circle) state.circle.ownerUid = result.ownerUid;
+  if (result.ownerName !== undefined && state.circle) state.circle.ownerName = result.ownerName;
+  rebuildMemberLists();
+  saveLocal(state);
+}
+function runMembershipChange(mutator, docId) {
+  // Local-only circle: no server, so run the same mutator against the
+  // local state. (Joining passes the circle's id explicitly, so it
+  // always takes the transaction path below even before attaching.)
+  const targetId = docId || circleDocId;
+  if (sharedMode && (!db || !targetId)) return Promise.resolve({ outcome: "offline", changed: false });
+  if (!db || !targetId || (!sharedMode && !docId)) {
+    const ctx = {
+      members: (state.members || []).slice(),
+      joinRequests: (state.joinRequests || []).slice(),
+      nextId: state.nextId || 1,
+      data: null
+    };
+    let r;
+    try { r = mutator(ctx) || { write: null, outcome: "noop" }; }
+    catch (e) { return Promise.reject(e); }
+    if (!r.write) return Promise.resolve({ outcome: r.outcome, members: state.members, joinRequests: state.joinRequests, nextId: state.nextId, changed: false });
+    const result = { outcome: r.outcome, changed: true };
+    if (r.write.members) result.members = r.write.members;
+    if (r.write.joinRequests !== undefined) result.joinRequests = r.write.joinRequests;
+    if (r.write.nextId !== undefined) result.nextId = r.write.nextId;
+    if (r.write.activity !== undefined) result.activity = r.write.activity;
+    if (r.write.ownerUid !== undefined) result.ownerUid = r.write.ownerUid;
+    if (r.write.ownerName !== undefined) result.ownerName = r.write.ownerName;
+    return Promise.resolve(result);
+  }
+  const ref = db.collection("circles").doc(targetId);
+  return db.runTransaction(function (tx) {
+    return tx.get(ref).then(function (doc) {
+      if (!doc.exists) throw new Error("circle-missing");
+      const data = doc.data() || {};
+      const ctx = {
+        members: Array.isArray(data.members) ? data.members.slice() : [],
+        joinRequests: Array.isArray(data.joinRequests) ? data.joinRequests.slice() : [],
+        nextId: data.nextId || 1,
+        data: data
+      };
+      const r = mutator(ctx) || { write: null, outcome: "noop" };
+      const result = { outcome: r.outcome, changed: !!r.write };
+      if (!r.write) {
+        result.members = ctx.members;
+        result.joinRequests = ctx.joinRequests;
+        result.nextId = ctx.nextId;
+        return result;
+      }
+      // updatedAt rides along on every membership write except the
+      // join-request one, where the rules allow only joinRequests to
+      // change (see the mutator contract above) — that branch writes
+      // no members field, so this check keeps it out.
+      if (r.write.members !== undefined) {
+        r.write.updatedAt = firebase.firestore.FieldValue.serverTimestamp();
+      }
+      tx.update(ref, r.write);
+      if (r.write.members) result.members = r.write.members;
+      else result.members = ctx.members;
+      if (r.write.joinRequests !== undefined) result.joinRequests = r.write.joinRequests;
+      else result.joinRequests = ctx.joinRequests;
+      if (r.write.nextId !== undefined) result.nextId = r.write.nextId;
+      else result.nextId = ctx.nextId;
+      if (r.write.activity !== undefined) result.activity = r.write.activity;
+      if (r.write.ownerUid !== undefined) result.ownerUid = r.write.ownerUid;
+      if (r.write.ownerName !== undefined) result.ownerName = r.write.ownerName;
+      return result;
+    });
+  });
 }
 
 // Open one of my circles by Firestore document id.
@@ -1228,10 +1552,25 @@ function openCircle(docId) {
     }
     const data = doc.data();
     if (!data.memberUids || data.memberUids.indexOf(currentUser.uid) < 0) {
-      showNotice("You're not a member of that circle, so you can't open it.");
-      forgetCircle(docId);
-      renderMyCircles();
-      return;
+      // Broken-link repair: a pending entry with this person's name
+      // means they belong here even though their account is not
+      // linked yet — let them in, and tryLinkMyPendingEntry links
+      // the entry to their account once attached. Without this, the
+      // person could only get back in by rejoining with the code.
+      const names = [];
+      if (currentUser.displayName) names.push(currentUser.displayName);
+      if (state.you) names.push(state.you);
+      let pending = null;
+      for (let i = 0; i < names.length; i++) {
+        pending = pendingEntryForName(data.members, names[i]);
+        if (pending) break;
+      }
+      if (!pending) {
+        showNotice("You're not a member of that circle, so you can't open it.");
+        forgetCircle(docId);
+        renderMyCircles();
+        return;
+      }
     }
     state = fromFirestoreDoc(doc.id, data);
     state.you = myDisplayName() || state.you;
@@ -1377,70 +1716,97 @@ function joinSharedCircle(code, yourName) {
       if (msg) msg.textContent = "That invite code has run out. Ask someone in the circle for a new one.";
       return false;
     }
-    return db.collection("circles").doc(inv.circleId).get().then(function (doc) {
-      if (!doc.exists) {
-        if (msg) msg.textContent = "That circle couldn't be found. Ask someone in the circle for a new code.";
-        return false;
-      }
-      const data = doc.data();
-      // If you are already a member, just open the circle.
-      if (data.memberUids && data.memberUids.indexOf(currentUser.uid) >= 0) {
-        state = fromFirestoreDoc(doc.id, data);
-        state.you = myDisplayName() || yourName;
-        saveLocal(state);
-        attachSharedCircle(doc.id);
-        showScreen();
-        try { history.replaceState(null, "", window.location.pathname); } catch (e) { /* ignore */ }
-        if (msg) msg.textContent = "You're already in “" + state.circle.name + "”.";
-        return true;
-      }
-      // Ask-to-join is on: send a request instead of joining straight
-      // away. The request holds only your name, account and photo, and
-      // someone who runs the circle approves or declines it in the app.
+    // Membership is written by a transaction against the server's
+    // copy (see runMembershipChange): two people joining at the same
+    // moment both stick, and no other client's stale whole-document
+    // save can wipe a join afterwards.
+    return runMembershipChange(function (ctx) {
+      const data = ctx.data || {};
+      const memberUids = data.memberUids || [];
+      // Already a member: just open the circle.
+      if (memberUids.indexOf(currentUser.uid) >= 0) return { write: null, outcome: "already" };
+      // Ask-to-join is on: add one join request — and nothing else,
+      // because the sharing rules only let a non-member change that
+      // one list. The request is only added once per account.
       if (data.settings && data.settings.requireApproval) {
-        const requests = Array.isArray(data.joinRequests) ? data.joinRequests : [];
-        if (requests.some(function (r) { return r.uid === currentUser.uid; })) {
-          if (msg) msg.textContent = "Your request to join is already waiting. Someone who runs the circle will approve it.";
-          return false;
+        if (ctx.joinRequests.some(function (r) { return r.uid === currentUser.uid; })) {
+          return { write: null, outcome: "requested" };
         }
         const req = { id: "jr-" + Date.now().toString(36) + Math.floor(Math.random() * 1000), uid: currentUser.uid, name: yourName, photoURL: currentUser.photoURL || null, at: Date.now() };
-        return doc.ref.update({ joinRequests: requests.concat([req]) }).then(function () {
-          if (msg) msg.textContent = "Request sent. Someone who runs the circle will approve it — you'll see the circle in “Your circles” once you're in.";
-          try { history.replaceState(null, "", window.location.pathname); } catch (e) { /* ignore */ }
-          return false;
-        });
+        return { write: { joinRequests: ctx.joinRequests.concat([req]) }, outcome: "asked" };
       }
       // Add yourself as a Member. The sharing rules allow this one
-      // self-join (you add your own account, and only yours).
-      const newMember = {
-        id: (data.nextId || 1),
-        name: yourName,
-        displayName: yourName,
-        role: "member",
-        you: true,
-        uid: currentUser.uid,
-        photoURL: currentUser.photoURL || null,
-        pending: false,
-        sharing: { location: true, schedule: true, money: true }
-      };
-      const members = Array.isArray(data.members) ? data.members.concat([newMember]) : [newMember];
-      const memberUids = Array.isArray(data.memberUids) ? data.memberUids.concat([currentUser.uid]) : [currentUser.uid];
-      return doc.ref.update({
-        members: members,
-        memberUids: memberUids,
-        nextId: (data.nextId || 1) + 1
-      }).then(function () {
-        return doc.ref.get();
-      }).then(function (fresh) {
+      // self-join (you add your own account, and only yours). The
+      // member id comes from the list the transaction just read, not
+      // from the shared nextId counter, so two simultaneous joins
+      // never take the same id.
+      //
+      // If the Host typed this person's name in earlier, there is a
+      // pending entry with no account — link THAT entry instead of
+      // making a second one. Only when exactly one entry matches;
+      // two entries with the same name are ambiguous, so join fresh.
+      // (This is also what repairs the December case, where a stale
+      // save stripped the account link out of a joined entry: the
+      // person rejoins and their entry is linked back, not doubled.)
+      const pending = pendingEntryForName(ctx.members, yourName);
+      let members;
+      let id;
+      if (pending) {
+        pending.uid = currentUser.uid;
+        pending.pending = false;
+        pending.displayName = yourName;
+        if (currentUser.photoURL) pending.photoURL = currentUser.photoURL;
+        members = ctx.members;
+        id = pending.id;
+      } else {
+        id = nextMemberId(ctx.members, ctx.nextId);
+        const newMember = {
+          id: id,
+          name: yourName,
+          displayName: yourName,
+          role: "member",
+          you: true,
+          uid: currentUser.uid,
+          photoURL: currentUser.photoURL || null,
+          pending: false,
+          sharing: { location: true, schedule: true, money: true }
+        };
+        members = ctx.members.concat([newMember]);
+      }
+      // The "joined" post is written in this same transaction, not
+      // afterwards: logging it and saving it 400 ms later used to
+      // lose it — the snapshot echo of the join arrived first and
+      // replaced local state wholesale, discarding the not-yet-written
+      // entry before the debounced save fired. That is why the
+      // December test's 5th member never got a "joined" post.
+      const write = membershipWrite(members, undefined, Math.max(ctx.nextId || 1, (typeof id === "number" ? id : 0) + 1));
+      write.activity = activityWith(ctx, "join", yourName + " joined the circle", yourName, currentUser.uid);
+      return { write: write, outcome: pending ? "linked" : "joined" };
+    }, inv.circleId).then(function (res) {
+      if (res.outcome === "requested") {
+        if (msg) msg.textContent = "Your request to join is already waiting. Someone who runs the circle will approve it.";
+        return false;
+      }
+      if (res.outcome === "asked") {
+        if (msg) msg.textContent = "Request sent. Someone who runs the circle will approve it — you'll see the circle in “Your circles” once you're in.";
+        try { history.replaceState(null, "", window.location.pathname); } catch (e) { /* ignore */ }
+        return false;
+      }
+      // "already", "joined" or "linked": load the circle fresh and
+      // open it. The "joined" post is already in the document — it
+      // was written in the join transaction above, not afterwards.
+      return db.collection("circles").doc(inv.circleId).get().then(function (fresh) {
+        if (!fresh.exists) {
+          if (msg) msg.textContent = "That circle couldn't be found. Ask someone in the circle for a new code.";
+          return false;
+        }
         state = fromFirestoreDoc(fresh.id, fresh.data());
-        state.you = yourName;
+        state.you = myDisplayName() || yourName;
         saveLocal(state);
         attachSharedCircle(fresh.id);
         showScreen();
-        logActivity("join", yourName + " joined the circle");
-        save(state);
         try { history.replaceState(null, "", window.location.pathname); } catch (e) { /* ignore */ }
-        if (msg) msg.textContent = "Joined “" + state.circle.name + "”.";
+        if (msg) msg.textContent = res.outcome === "already" ? "You're already in “" + state.circle.name + "”." : "Joined “" + state.circle.name + "”.";
         return true;
       });
     });
@@ -1452,36 +1818,87 @@ function joinSharedCircle(code, yourName) {
 }
 
 // --- Join requests (ask-to-join circles) ---
+// Both go through the membership transaction: the request is removed
+// and the member added from the server's current copy, so approving
+// can never drop a member who joined at the same moment.
 function approveJoinRequest(reqId) {
   if (!can("manage")) return deny();
   const req = (state.joinRequests || []).find(function (r) { return r.id === reqId; });
   if (!req) return;
-  const newMember = {
-    id: state.nextId++,
-    name: req.name,
-    displayName: req.name,
-    role: "member",
-    you: false,
-    uid: req.uid,
-    photoURL: req.photoURL || null,
-    pending: false,
-    sharing: { location: true, schedule: true, money: true }
-  };
-  state.members.push(newMember);
-  state.joinRequests = state.joinRequests.filter(function (r) { return r.id !== reqId; });
-  rebuildMemberLists();
-  logActivity("join", req.name + " joined the circle");
-  save(state); renderAll();
-  showNotice(req.name + " is now in the circle.");
+  runMembershipChange(function (ctx) {
+    const found = ctx.joinRequests.find(function (r) { return r.id === reqId; });
+    if (!found) return { write: null, outcome: "gone" };
+    if (ctx.members.some(function (m) { return m.uid && m.uid === found.uid; })) {
+      return { write: membershipWrite(ctx.members, ctx.joinRequests.filter(function (r) { return r.id !== reqId; }), undefined), outcome: "already" };
+    }
+    const id = nextMemberId(ctx.members, ctx.nextId);
+    // As when joining directly: if the Host typed this person's name
+    // in earlier, link that pending entry instead of doubling it.
+    const pending = pendingEntryForName(ctx.members, found.name);
+    let members;
+    let newId = id;
+    if (pending) {
+      pending.uid = found.uid;
+      pending.pending = false;
+      pending.displayName = found.name;
+      if (found.photoURL) pending.photoURL = found.photoURL;
+      members = ctx.members;
+      newId = pending.id;
+    } else {
+      const newMember = {
+        id: id,
+        name: found.name,
+        displayName: found.name,
+        role: "member",
+        you: false,
+        uid: found.uid,
+        photoURL: found.photoURL || null,
+        pending: false,
+        sharing: { location: true, schedule: true, money: true }
+      };
+      members = ctx.members.concat([newMember]);
+    }
+    const requests = ctx.joinRequests.filter(function (r) { return r.id !== reqId; });
+    // The "joined" post rides in this same transaction — see
+    // activityWith: logging it afterwards used to lose it to the
+    // snapshot echo.
+    const write = membershipWrite(members, requests, Math.max(ctx.nextId || 1, (typeof newId === "number" ? newId : 0) + 1));
+    write.activity = activityWith(ctx, "join", found.name + " joined the circle", found.name, found.uid);
+    return { write: write, outcome: "approved" };
+  }).then(function (res) {
+    if (!res || res.outcome === "gone") { showNotice("That request is no longer waiting."); return; }
+    if (res.outcome === "offline") { showNotice("Sharing isn't available right now — please try again."); return; }
+    applyMembershipResult(res);
+    renderAll();
+    showNotice(req.name + " is now in the circle.");
+  }).catch(function (err) {
+    console.error("Could not approve the join request:", err);
+    showNotice("Sorry, that request couldn't be approved. Please try again.");
+  });
 }
 function declineJoinRequest(reqId) {
   if (!can("manage")) return deny();
   const req = (state.joinRequests || []).find(function (r) { return r.id === reqId; });
   if (!req) return;
-  state.joinRequests = state.joinRequests.filter(function (r) { return r.id !== reqId; });
-  logActivity("join", "A request to join was declined.");
-  save(state); renderAll();
-  showNotice("Request declined.");
+  runMembershipChange(function (ctx) {
+    if (!ctx.joinRequests.some(function (r) { return r.id === reqId; })) {
+      return { write: null, outcome: "gone" };
+    }
+    const requests = ctx.joinRequests.filter(function (r) { return r.id !== reqId; });
+    // Decline note rides in the same transaction (see activityWith).
+    const write = { joinRequests: requests };
+    write.activity = activityWith(ctx, "join", "A request to join was declined.", myDisplayName(), currentUser ? currentUser.uid : null);
+    return { write: write, outcome: "declined" };
+  }).then(function (res) {
+    if (!res || res.outcome === "gone") { showNotice("That request is no longer waiting."); return; }
+    if (res.outcome === "offline") { showNotice("Sharing isn't available right now — please try again."); return; }
+    applyMembershipResult(res);
+    renderAll();
+    showNotice("Request declined.");
+  }).catch(function (err) {
+    console.error("Could not decline the join request:", err);
+    showNotice("Sorry, that request couldn't be declined. Please try again.");
+  });
 }
 
 // Move the current local-only circle up to Firestore, then switch
@@ -1536,7 +1953,16 @@ function resetInviteCode() {
   const newCode = makeInviteCode();
   state.circle.inviteCode = newCode;
   state.circle.inviteExpiresAt = inviteExpiryMs();
-  save(state);
+  saveLocal(state);
+  // Written directly: routine saves no longer carry the invite code,
+  // so this is the only place it reaches Firestore.
+  db.collection("circles").doc(circleDocId).update({
+    inviteCode: newCode,
+    inviteExpiresAt: state.circle.inviteExpiresAt
+  }).catch(function (err) {
+    console.error("Could not replace the invite code:", err);
+    if (msg) msg.textContent = "Sorry, the code couldn't be replaced. Please try again.";
+  });
   deleteInviteDoc(oldCode).then(function () {
     return writeInviteDoc(newCode, circleDocId);
   }).then(function () {
@@ -3528,16 +3954,35 @@ document.addEventListener("click", function (e) {
     return;
   }
   // Sharing toggle: your own, or anyone's if you're the Host.
+  // The toggle lives on the member record, so it goes through the
+  // membership transaction like every other member change — routine
+  // saves no longer write members, so saving it the old way would
+  // silently drop it.
   if (t.matches("[data-share]")) {
     const m = state.members.find(function (x) { return x.id === Number(t.dataset.member); });
     const me = myMember();
-    if (m && (me && (m.id === me.id || can("roles")))) {
-      m.sharing[t.dataset.share] = t.checked;
-      save(state);
-    } else {
+    if (!m || !(me && (m.id === me.id || can("roles")))) {
       t.checked = !t.checked;
-      deny("You can only change your own sharing choices.");
+      return deny("You can only change your own sharing choices.");
     }
+    const key = t.dataset.share;
+    const value = t.checked;
+    runMembershipChange(function (ctx) {
+      const target = ctx.members.find(function (x) { return x.id === m.id; });
+      if (!target) return { write: null, outcome: "gone" };
+      if (!target.sharing) target.sharing = { location: true, schedule: true, money: true };
+      target.sharing[key] = value;
+      return { write: membershipWrite(ctx.members, undefined, undefined), outcome: "changed" };
+    }).then(function (res) {
+      if (!res || res.outcome === "gone") { t.checked = !value; renderAll(); return; }
+      if (res.outcome === "offline") { t.checked = !value; showNotice("Sharing isn't available right now — please try again."); return; }
+      applyMembershipResult(res);
+      saveLocal(state);
+    }).catch(function (err) {
+      console.error("Could not save the sharing choice:", err);
+      t.checked = !value;
+      showNotice("Sorry, that sharing choice couldn't be saved. Please try again.");
+    });
     return;
   }
   // Remove a member (Admin/Adult only, never the last Admin, never yourself).
@@ -3551,12 +3996,33 @@ document.addEventListener("click", function (e) {
       return deny("This is the only person running the circle. Pass it on to someone else first.");
     }
     showConfirm("Remove " + memberDisplayName(m) + " from this circle? They'll lose access straight away. Their past messages, claims and money entries stay with their name.", function () {
-      state.members = state.members.filter(function (x) { return x.id !== m.id; });
-      rebuildMemberLists();
-      logActivity("member", memberDisplayName(m) + " was removed from the circle");
-      save(state);
-      renderAll();
-      updateModeUI();
+      runMembershipChange(function (ctx) {
+        const target = ctx.members.find(function (x) { return x.id === m.id; });
+        if (!target) return { write: null, outcome: "gone" };
+        // Re-checked here against the server's copy, not just the
+        // local one, so two Admins removing people at once cannot
+        // take out the last person running the circle.
+        if (target.role === "admin" && ctx.members.filter(function (x) { return x.role === "admin" && !x.pending; }).length <= 1) {
+          return { write: null, outcome: "lastAdmin" };
+        }
+        const members = ctx.members.filter(function (x) { return x.id !== m.id; });
+        // The "removed" note rides in this same transaction (see
+        // activityWith) instead of a log-and-save afterwards.
+        const write = membershipWrite(members, undefined, undefined);
+        write.activity = activityWith(ctx, "member", memberDisplayName(target) + " was removed from the circle", myDisplayName(), currentUser ? currentUser.uid : null);
+        return { write: write, outcome: "removed" };
+      }).then(function (res) {
+        if (!res) return;
+        if (res.outcome === "gone") { showNotice(memberDisplayName(m) + " is no longer in this circle."); renderAll(); return; }
+        if (res.outcome === "lastAdmin") { renderAll(); deny("This is the only person running the circle. Pass it on to someone else first."); return; }
+        if (res.outcome === "offline") { showNotice("Sharing isn't available right now — please try again."); return; }
+        applyMembershipResult(res);
+        renderAll();
+        updateModeUI();
+      }).catch(function (err) {
+        console.error("Could not remove the member:", err);
+        showNotice("Sorry, that member couldn't be removed. Please try again.");
+      });
     }, "Remove");
     return;
   }
@@ -3726,10 +4192,28 @@ document.addEventListener("change", function (e) {
       renderMembers();
       return deny("This is the only person running the circle. Pass it on to someone else first.");
     }
-    m.role = newRole;
-    rebuildMemberLists();
-    save(state);
-    renderAll();
+    runMembershipChange(function (ctx) {
+      const target = ctx.members.find(function (x) { return x.id === m.id; });
+      if (!target) return { write: null, outcome: "gone" };
+      if (target.role === "admin" && newRole !== "admin" &&
+          ctx.members.filter(function (x) { return x.role === "admin" && !x.pending; }).length <= 1) {
+        return { write: null, outcome: "lastAdmin" };
+      }
+      target.role = newRole;
+      return { write: membershipWrite(ctx.members, undefined, undefined), outcome: "changed" };
+    }).then(function (res) {
+      if (!res) return;
+      if (res.outcome === "gone") { renderMembers(); showNotice("That member is no longer in this circle."); return; }
+      if (res.outcome === "lastAdmin") { renderMembers(); deny("This is the only person running the circle. Pass it on to someone else first."); return; }
+      if (res.outcome === "offline") { renderMembers(); showNotice("Sharing isn't available right now — please try again."); return; }
+      applyMembershipResult(res);
+      save(state);
+      renderAll();
+    }).catch(function (err) {
+      console.error("Could not change the role:", err);
+      renderMembers();
+      showNotice("Sorry, that role couldn't be changed. Please try again.");
+    });
     return;
   }
   // Per-role permission toggle (Host only): one checkbox per
@@ -3786,25 +4270,51 @@ document.addEventListener("change", function (e) {
   // Direct messages for one member (Host only): block or allow
   // that person. A blocked member can't start a DM and can't be
   // messaged; their existing threads hide until allowed again.
+  // The flag lives on the member record, so it goes through the
+  // membership transaction — routine saves no longer write members.
   if (t.matches("[data-dm-allowed]")) {
     if (!can("roles")) { renderMembers(); return deny("Only the person who runs this circle (the Host) can change these settings."); }
     const m = state.members.find(function (x) { return x.id === Number(t.dataset.dmAllowed); });
     if (!m) return;
-    m.dmAllowed = t.checked;
-    save(state);
-    renderAll();
+    const value = t.checked;
+    runMembershipChange(function (ctx) {
+      const target = ctx.members.find(function (x) { return x.id === m.id; });
+      if (!target) return { write: null, outcome: "gone" };
+      target.dmAllowed = value;
+      return { write: membershipWrite(ctx.members, undefined, undefined), outcome: "changed" };
+    }).then(function (res) {
+      if (!res || res.outcome === "gone") { renderAll(); return; }
+      if (res.outcome === "offline") { renderAll(); showNotice("Sharing isn't available right now — please try again."); return; }
+      applyMembershipResult(res); saveLocal(state); renderAll();
+    }).catch(function (err) {
+      console.error("Could not save the DM setting:", err);
+      renderAll();
+      showNotice("Sorry, that DM setting couldn't be saved. Please try again.");
+    });
     return;
   }
   // Who can message me directly: my own choice, on my own row
   // only — "Everyone in the circle" or "No one". The Host cannot
   // change someone else's choice, so this only ever touches my
-  // own member record.
+  // own member record. Same transaction route as above.
   if (t.matches("[data-dm-forme]")) {
     const me = myMember();
     if (!me) return;
-    me.dmForMe = t.value === "none" ? "none" : "everyone";
-    save(state);
-    renderAll();
+    const value = t.value === "none" ? "none" : "everyone";
+    runMembershipChange(function (ctx) {
+      const target = ctx.members.find(function (x) { return x.id === me.id; });
+      if (!target) return { write: null, outcome: "gone" };
+      target.dmForMe = value;
+      return { write: membershipWrite(ctx.members, undefined, undefined), outcome: "changed" };
+    }).then(function (res) {
+      if (!res || res.outcome === "gone") { renderAll(); return; }
+      if (res.outcome === "offline") { renderAll(); showNotice("Sharing isn't available right now — please try again."); return; }
+      applyMembershipResult(res); saveLocal(state); renderAll();
+    }).catch(function (err) {
+      console.error("Could not save the DM setting:", err);
+      renderAll();
+      showNotice("Sorry, that DM setting couldn't be saved. Please try again.");
+    });
     return;
   }
   if (t.id === "digestPref") { setDigestPref(t.value); renderDigest(); return; }
@@ -3858,10 +4368,24 @@ onSubmit("profileForm", function () {
   const me = myMember();
   const name = document.getElementById("profileName").value.trim();
   if (!name) return;
-  if (me) { me.displayName = name; me.name = name; }
   state.you = name;
   const menuName = document.getElementById("menuName");
   if (menuName) menuName.textContent = name;
+  if (!me) return;
+  if (sharedMode) {
+    // Your name lives on your member record, so it goes through the
+    // membership transaction — routine saves no longer write members.
+    runMembershipChange(function (ctx) {
+      const target = ctx.members.find(function (x) { return x.id === me.id; });
+      if (!target) return { write: null, outcome: "gone" };
+      target.displayName = name;
+      target.name = name;
+      return { write: membershipWrite(ctx.members, undefined, undefined), outcome: "renamed" };
+    }).then(function (res) { if (res && res.changed) applyMembershipResult(res); })
+      .catch(function (e) { console.error("Could not save the name:", e); showNotice("Sorry, your name couldn't be saved. Please try again."); });
+    return;
+  }
+  me.displayName = name; me.name = name;
 });
 
 onSubmit("inviteForm", function () {
@@ -4317,15 +4841,29 @@ onSubmit("transferForm", function () {
   const me = myMember();
   const next = state.members.find(function (m) { return m.uid === newAdminUid; });
   if (!next) return;
-  next.role = "admin";
-  if (me) me.role = "adult";
-  logActivity("member", "The circle is now run by " + memberDisplayName(next));
-  state.circle.ownerUid = newAdminUid;
-  state.circle.ownerName = memberDisplayName(next);
-  rebuildMemberLists();
-  save(state);
-  showScreen();
-  showNotice("The circle is now run by " + memberDisplayName(next) + ". You're an Adult now.");
+  runMembershipChange(function (ctx) {
+    const target = ctx.members.find(function (m) { return m.uid === newAdminUid; });
+    if (!target) return { write: null, outcome: "gone" };
+    const self = me ? ctx.members.find(function (m) { return m.id === me.id; }) : null;
+    target.role = "admin";
+    if (self) self.role = "adult";
+    const write = membershipWrite(ctx.members, undefined, undefined, {
+      ownerUid: newAdminUid,
+      ownerName: memberDisplayName(target)
+    });
+    // The "now run by" note rides in this same transaction.
+    write.activity = activityWith(ctx, "member", "The circle is now run by " + memberDisplayName(target), myDisplayName(), currentUser ? currentUser.uid : null);
+    return { write: write, outcome: "passed" };
+  }).then(function (res) {
+    if (!res || res.outcome === "gone") { showNotice("That member is no longer in this circle."); return; }
+    if (res.outcome === "offline") { showNotice("Sharing isn't available right now — please try again."); return; }
+    applyMembershipResult(res);
+    showScreen();
+    showNotice("The circle is now run by " + memberDisplayName(next) + ". You're an Adult now.");
+  }).catch(function (err) {
+    console.error("Could not pass the circle on:", err);
+    showNotice("Sorry, the circle couldn't be passed on. Please try again.");
+  });
 });
 
 // --- Leave, delete (shared), and start over (local) ---
@@ -4337,16 +4875,25 @@ function leaveCircle() {
   }
   showConfirm("Leave “" + state.circle.name + "”? You won't be able to open it again unless someone invites you back.", function () {
     const me = myMember();
-    if (me) state.members = state.members.filter(function (x) { return x.id !== me.id; });
-    rebuildMemberLists();
-    if (sharedMode && db && circleDocId) {
-      saveSharedNow();
-      forgetCircle(circleDocId);
-    }
-    detachShared();
-    state = emptyState();
-    saveLocal(state);
-    showScreen();
+    const myId = me ? me.id : null;
+    const myUid = currentUser ? currentUser.uid : null;
+    runMembershipChange(function (ctx) {
+      const target = ctx.members.find(function (x) { return (myUid && x.uid === myUid) || (myId !== null && x.id === myId); });
+      if (!target) return { write: null, outcome: "gone" };
+      const members = ctx.members.filter(function (x) { return x.id !== target.id; });
+      return { write: membershipWrite(members, undefined, undefined), outcome: "left" };
+    }).then(function (res) {
+      if (!res) return;
+      if (res.outcome === "offline") { showNotice("Sharing isn't available right now — please try again."); return; }
+      if (sharedMode && db && circleDocId) forgetCircle(circleDocId);
+      detachShared();
+      state = emptyState();
+      saveLocal(state);
+      showScreen();
+    }).catch(function (err) {
+      console.error("Could not leave the circle:", err);
+      showNotice("Sorry, you couldn't leave just now. Please try again.");
+    });
   }, "Leave");
 }
 
